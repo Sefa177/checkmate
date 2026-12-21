@@ -1,6 +1,6 @@
 [package]
 name = "checkmate"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
 build = "build.rs"
 
@@ -32,6 +32,7 @@ package = "com.sefa177.checkmate"
 label = "Checkmate"
 build_targets = ["aarch64-linux-android"]
 runtime_libs = "jniLibs"
+resources = "android/res"
 
 [package.metadata.android.sdk]
 min_sdk_version = 26
@@ -39,3 +40,4 @@ target_sdk_version = 35
 
 [package.metadata.android.application]
 extract_native_libs = true
+icon = "@mipmap/ic_launcher"
