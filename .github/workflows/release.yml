@@ -92,68 +92,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  android:
-    name: Build Android arm64 APK
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: ''
-      - name: Install Android NDK and cargo-apk
-        run: |
-          sdkmanager "ndk;27.2.12479018"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
-          cargo install cargo-apk --locked
-      - name: Fetch official Stockfish 19 Android arm64
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p sf/android jniLibs/arm64-v8a
-          gh release download sf_19 --repo official-stockfish/Stockfish \
-            -p stockfish-android-arm64-universal.tar.gz -D sf
-          tar -xzf sf/stockfish-android-arm64-universal.tar.gz -C sf/android
-          engine="$(find sf/android -type f -perm /111 -print -quit)"
-          test -n "$engine"
-          install -m 755 "$engine" jniLibs/arm64-v8a/libstockfish.so
-      - name: Configure APK signing
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/checkmate-release.keystore"
-            echo "CARGO_APK_RELEASE_KEYSTORE=$RUNNER_TEMP/checkmate-release.keystore" >> "$GITHUB_ENV"
-            echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          else
-            keytool -genkeypair -v -keystore "$RUNNER_TEMP/checkmate-debug.keystore" \
-              -storepass android -keypass android -alias androiddebugkey \
-              -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
-            echo "CARGO_APK_RELEASE_KEYSTORE=$RUNNER_TEMP/checkmate-debug.keystore" >> "$GITHUB_ENV"
-            echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
-          fi
-      - name: Build APK
-        run: cargo apk build --release --target aarch64-linux-android
-      - name: Stage APK
-        run: |
-          mkdir -p dist
-          apk="$(find target -type f -name '*.apk' -print -quit)"
-          test -n "$apk"
-          cp "$apk" dist/Checkmate-android-arm64.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Checkmate-android-arm64.apk
-          path: dist/Checkmate-android-arm64.apk
-          if-no-files-found: error
-          retention-days: 1
-
   release:
-    needs: [desktop, android]
+    needs: [desktop]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4

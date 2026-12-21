@@ -2,21 +2,19 @@ use std::{env, fs, path::Path};
 
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    if target_os != "android" {
-        let out = Path::new(&env::var_os("OUT_DIR").expect("OUT_DIR is set")).join("stockfish.bin");
-        let bundled = if target_os == "windows" {
-            Path::new("assets/stockfish.exe")
-        } else {
-            Path::new("assets/stockfish")
-        };
-        println!("cargo:rerun-if-changed={}", bundled.display());
-        match fs::copy(bundled, &out) {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::write(&out, []).expect("create empty local Stockfish placeholder");
-            }
-            Err(error) => panic!("cannot read {}: {error}", bundled.display()),
+    let out = Path::new(&env::var_os("OUT_DIR").expect("OUT_DIR is set")).join("stockfish.bin");
+    let bundled = if target_os == "windows" {
+        Path::new("assets/stockfish.exe")
+    } else {
+        Path::new("assets/stockfish")
+    };
+    println!("cargo:rerun-if-changed={}", bundled.display());
+    match fs::copy(bundled, &out) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::write(&out, []).expect("create empty local Stockfish placeholder");
         }
+        Err(error) => panic!("cannot read {}: {error}", bundled.display()),
     }
 
     println!("cargo:rerun-if-changed=data/openings");

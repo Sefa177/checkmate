@@ -13,8 +13,6 @@ use eframe::egui::{
     Stroke, Theme, Ui, Vec2,
 };
 use shakmaty::{san::SanPlus, uci::UciMove, CastlingMode, Color, Piece, Position, Role, Square};
-#[cfg(target_os = "android")]
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::{path::PathBuf, str::FromStr, time::Instant};
 
 const SQUARE_LIGHT: Color32 = Color32::from_rgb(238, 238, 210);
@@ -69,12 +67,6 @@ enum Mode {
     Play,
     Duel,
     Analysis,
-}
-
-#[cfg(target_os = "android")]
-enum PickerEvent {
-    PgnLoaded(Result<Option<String>, String>),
-    PgnSaved(Result<Option<()>, String>),
 }
 
 impl Mode {
@@ -133,17 +125,11 @@ pub struct CheckmateApp {
     fen_text: String,
     pgn_dialog: bool,
     pgn_text: String,
-    #[cfg(target_os = "android")]
-    picker_tx: Sender<PickerEvent>,
-    #[cfg(target_os = "android")]
-    picker_rx: Receiver<PickerEvent>,
 }
 
 impl CheckmateApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let engine = EngineWorker::new(cc.egui_ctx.clone());
-        #[cfg(target_os = "android")]
-        let (picker_tx, picker_rx) = mpsc::channel();
         let mut app = Self {
             engine,
             engine_name: "Loading Stockfish…".into(),
@@ -182,10 +168,6 @@ impl CheckmateApp {
             fen_text: String::new(),
             pgn_dialog: false,
             pgn_text: String::new(),
-            #[cfg(target_os = "android")]
-            picker_tx,
-            #[cfg(target_os = "android")]
-            picker_rx,
         };
         cc.egui_ctx.set_theme(Theme::Dark);
         if let Err(error) = app.engine.start(None) {
@@ -377,39 +359,12 @@ impl CheckmateApp {
         }
     }
 
-    fn open_pgn(&mut self, _ctx: &Context) {
-        #[cfg(not(target_os = "android"))]
+    fn open_pgn(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("PGN files", &["pgn"])
             .pick_file()
         {
             self.open_pgn_path(path);
-        }
-        #[cfg(target_os = "android")]
-        {
-            let sender = self.picker_tx.clone();
-            let ctx = _ctx.clone();
-            let result = robius_file_picker::FileDialog::new()
-                .add_filter("PGN files", &["pgn"])
-                .set_mime_type("application/x-chess-pgn")
-                .pick_file(move |result| {
-                    let result = result.map_err(|error| error.to_string()).and_then(|file| {
-                        file.map(|file| {
-                            file.read_bytes()
-                                .map_err(|error| error.to_string())
-                                .and_then(|bytes| {
-                                    String::from_utf8(bytes)
-                                        .map_err(|error| format!("PGN is not UTF-8: {error}"))
-                                })
-                        })
-                        .transpose()
-                    });
-                    let _ = sender.send(PickerEvent::PgnLoaded(result));
-                    ctx.request_repaint();
-                });
-            if let Err(error) = result {
-                self.set_error(format!("Could not open Android file picker: {error}"));
-            }
         }
     }
 
@@ -488,7 +443,7 @@ impl CheckmateApp {
         }
     }
 
-    fn save_pgn(&mut self, _ctx: &Context) {
+    fn save_pgn(&mut self) {
         let Some(result) = self.game.result() else {
             return;
         };
@@ -504,52 +459,20 @@ impl CheckmateApp {
             Mode::Analysis => [None, None],
         };
         let contents = pgn::export(&self.game, result, self.mode.event(), elos);
-        #[cfg(not(target_os = "android"))]
+        let filename = "checkmate.pgn";
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PGN files", &["pgn"])
+            .set_file_name(filename)
+            .save_file()
         {
-            let filename = "checkmate.pgn";
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("PGN files", &["pgn"])
-                .set_file_name(filename)
-                .save_file()
-            {
-                match pgn::write_file(&path, &contents) {
-                    Ok(()) => self.set_message("PGN saved"),
-                    Err(error) => self.set_error(error),
-                }
-            }
-        }
-        #[cfg(target_os = "android")]
-        {
-            let sender = self.picker_tx.clone();
-            let ctx = _ctx.clone();
-            if let Err(error) = robius_file_picker::FileDialog::new()
-                .set_file_name("checkmate.pgn")
-                .set_mime_type("application/x-chess-pgn")
-                .save_data(contents.into_bytes(), move |result| {
-                    let result = result
-                        .map_err(|error| error.to_string())
-                        .map(|picked| picked.map(|_| ()));
-                    let _ = sender.send(PickerEvent::PgnSaved(result));
-                    ctx.request_repaint();
-                })
-            {
-                self.set_error(format!("Could not open Android save picker: {error}"));
+            match pgn::write_file(&path, &contents) {
+                Ok(()) => self.set_message("PGN saved"),
+                Err(error) => self.set_error(error),
             }
         }
     }
 
     fn poll_engine(&mut self) {
-        #[cfg(target_os = "android")]
-        while let Ok(event) = self.picker_rx.try_recv() {
-            match event {
-                PickerEvent::PgnLoaded(Ok(Some(contents))) => self.load_pgn_contents(&contents),
-                PickerEvent::PgnLoaded(Ok(None)) => {}
-                PickerEvent::PgnLoaded(Err(error)) => self.set_error(error),
-                PickerEvent::PgnSaved(Ok(Some(()))) => self.set_message("PGN saved"),
-                PickerEvent::PgnSaved(Ok(None)) => {}
-                PickerEvent::PgnSaved(Err(error)) => self.set_error(error),
-            }
-        }
         while let Some(event) = self.engine.try_event() {
             match event {
                 EngineEvent::Ready {
@@ -728,7 +651,6 @@ impl CheckmateApp {
     fn controls(&mut self, ui: &mut Ui) {
         ui.heading("Checkmate");
         ui.label(RichText::new(&self.engine_name).weak());
-        #[cfg(not(target_os = "android"))]
         if ui.button("Select custom Stockfish…").clicked() {
             if let Some(path) = rfd::FileDialog::new().pick_file() {
                 self.invalidate_work();
@@ -901,7 +823,7 @@ impl CheckmateApp {
     fn analysis_controls(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if ui.button("Open PGN…").clicked() {
-                self.open_pgn(ui.ctx());
+                self.open_pgn();
             }
             if ui.button("Paste PGN").clicked() {
                 self.pgn_text.clear();
@@ -978,7 +900,7 @@ impl CheckmateApp {
             _ => "Draw",
         });
         if ui.button("Download PGN…").clicked() {
-            self.save_pgn(ui.ctx());
+            self.save_pgn();
         }
     }
 
@@ -1429,7 +1351,6 @@ impl eframe::App for CheckmateApp {
             ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
         }
 
-        #[cfg(not(target_os = "android"))]
         egui::SidePanel::right("controls")
             .resizable(true)
             .default_width(345.0)
@@ -1443,13 +1364,6 @@ impl eframe::App for CheckmateApp {
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| self.footer(ui));
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            #[cfg(target_os = "android")]
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                self.draw_board(ui, ctx);
-                ui.separator();
-                self.controls(ui);
-            });
-            #[cfg(not(target_os = "android"))]
             ui.with_layout(Layout::top_down(egui::Align::Center), |ui| {
                 self.draw_board(ui, ctx);
             });

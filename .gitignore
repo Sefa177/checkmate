@@ -1,7 +1,6 @@
 /target/
 /assets/stockfish
 /assets/stockfish.exe
-/jniLibs/
 .env
 .env.*
 !.env.example
