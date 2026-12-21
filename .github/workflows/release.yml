@@ -103,6 +103,8 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
       - name: Install Android NDK and cargo-apk
         run: |
           sdkmanager "ndk;27.2.12479018"
