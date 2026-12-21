@@ -122,6 +122,7 @@ pub struct CheckmateApp {
     analysis_ply: usize,
     analysis_running: bool,
     analysis_pending: bool,
+    cached_opening: Option<analysis::Opening>,
     duel_running: bool,
     duel_paused: bool,
     next_duel_move: Option<Instant>,
@@ -172,6 +173,7 @@ impl CheckmateApp {
             analysis_ply: 0,
             analysis_running: false,
             analysis_pending: false,
+            cached_opening: None,
             duel_running: false,
             duel_paused: false,
             next_duel_move: None,
@@ -332,6 +334,7 @@ impl CheckmateApp {
             return;
         }
         self.invalidate_work();
+        self.cached_opening = analysis::opening_for_game(&self.game.positions);
         self.analysis_results = vec![None; self.game.positions.len()];
         self.classifications = vec![None; self.game.moves.len()];
         self.analysis_running = true;
@@ -986,7 +989,7 @@ impl CheckmateApp {
 
     fn review_summary(&self, ui: &mut Ui) {
         ui.separator();
-        match analysis::opening_for_game(&self.game.positions) {
+        match self.cached_opening {
             Some(opening) => ui.strong(format!("{} · {}", opening.eco, opening.name)),
             None => ui.label("Unknown opening"),
         };
