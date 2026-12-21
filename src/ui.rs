@@ -9,7 +9,7 @@ use crate::{
     pgn,
 };
 use eframe::egui::{
-    self, Align2, Color32, Context, FontId, Key, Layout, Pos2, Rect, RichText, Sense, Shape,
+    self, Align2, Color32, Context, FontId, Key, Pos2, Rect, RichText, Sense, Shape,
     Stroke, Theme, Ui, Vec2,
 };
 use shakmaty::{san::SanPlus, uci::UciMove, CastlingMode, Color, Piece, Position, Role, Square};
@@ -1543,7 +1543,7 @@ impl eframe::App for CheckmateApp {
                 self.controls(ui);
             });
             #[cfg(not(target_os = "android"))]
-            ui.with_layout(Layout::top_down(egui::Align::Center), |ui| {
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                 self.draw_board(ui, ctx);
             });
         });
