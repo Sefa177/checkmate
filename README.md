@@ -18,7 +18,15 @@ Paste a PGN or open a `.pgn` file in PGN analysis. Use the move list or left/rig
 
 ## Android signing for releases
 
-The Android release workflow uses a temporary debug key if no signing secrets are configured. For a persistent signing key, create a keystore locally with alias `androiddebugkey`, then add these repository Actions secrets:
+The Android release workflow uses a temporary debug key if no signing secrets are configured. For a persistent signing key, create a keystore locally (do not commit it):
+
+```sh
+keytool -genkeypair -v -keystore checkmate-release.keystore \
+  -storepass YOUR_KEYSTORE_PASSWORD -keypass YOUR_KEYSTORE_PASSWORD \
+  -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000
+```
+
+In the repository, open **Settings → Secrets and variables → Actions → New repository secret** and add:
 
 - `ANDROID_KEYSTORE_BASE64`: output of `base64 -w0 checkmate-release.keystore` (on macOS, use `base64 < checkmate-release.keystore | tr -d '\n'`).
 - `ANDROID_KEYSTORE_PASSWORD`: the keystore password.
