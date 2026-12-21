@@ -1,0 +1,168 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v* tag to build and publish
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    name: Build ${{ matrix.artifact }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: stockfish-windows-x86-64-universal.zip
+            binary: checkmate.exe
+            artifact: Checkmate-windows-x64.exe
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            asset: stockfish-linux-x86-64-universal.tar.gz
+            binary: checkmate
+            artifact: Checkmate-linux-x64
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            asset: stockfish-macos-universal.tar.gz
+            binary: checkmate
+            artifact: Checkmate-macos-arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: stockfish-macos-universal.tar.gz
+            binary: checkmate
+            artifact: Checkmate-macos-x64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libgtk-3-dev libxkbcommon-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev pkg-config
+      - name: Fetch and stage Stockfish 19 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force sf, sf/unpacked, assets | Out-Null
+          gh release download sf_19 --repo official-stockfish/Stockfish -p "${{ matrix.asset }}" -D sf
+          Expand-Archive "sf/${{ matrix.asset }}" sf/unpacked
+          $engine = Get-ChildItem sf/unpacked -Recurse -Filter *.exe | Select-Object -First 1
+          if (-not $engine) { throw "Stockfish executable missing from official archive" }
+          Copy-Item $engine.FullName assets/stockfish.exe
+      - name: Fetch and stage Stockfish 19 (Unix)
+        if: runner.os != 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p sf/unpacked assets
+          gh release download sf_19 --repo official-stockfish/Stockfish \
+            -p "${{ matrix.asset }}" -D sf
+          tar -xzf "sf/${{ matrix.asset }}" -C sf/unpacked
+          engine="$(find sf/unpacked -type f -name 'stockfish*' -print -quit)"
+          test -n "$engine"
+          install -m 755 "$engine" assets/stockfish
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Stage release artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/${{ matrix.artifact }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 1
+
+  android:
+    name: Build Android arm64 APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: android-actions/setup-android@v3
+      - name: Install Android NDK and cargo-apk
+        run: |
+          sdkmanager "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          cargo install cargo-apk --locked
+      - name: Fetch official Stockfish 19 Android arm64
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p sf/android jniLibs/arm64-v8a
+          gh release download sf_19 --repo official-stockfish/Stockfish \
+            -p stockfish-android-arm64-universal.tar.gz -D sf
+          tar -xzf sf/stockfish-android-arm64-universal.tar.gz -C sf/android
+          engine="$(find sf/android -type f -perm /111 -print -quit)"
+          test -n "$engine"
+          install -m 755 "$engine" jniLibs/arm64-v8a/libstockfish.so
+      - name: Configure APK signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/checkmate-release.keystore"
+            echo "CARGO_APK_RELEASE_KEYSTORE=$RUNNER_TEMP/checkmate-release.keystore" >> "$GITHUB_ENV"
+            echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v -keystore "$RUNNER_TEMP/checkmate-debug.keystore" \
+              -storepass android -keypass android -alias androiddebugkey \
+              -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+            echo "CARGO_APK_RELEASE_KEYSTORE=$RUNNER_TEMP/checkmate-debug.keystore" >> "$GITHUB_ENV"
+            echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
+          fi
+      - name: Build APK
+        run: cargo apk build --release --target aarch64-linux-android
+      - name: Stage APK
+        run: |
+          mkdir -p dist
+          apk="$(find target -type f -name '*.apk' -print -quit)"
+          test -n "$apk"
+          cp "$apk" dist/Checkmate-android-arm64.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Checkmate-android-arm64.apk
+          path: dist/Checkmate-android-arm64.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: [desktop, android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --generate-notes
