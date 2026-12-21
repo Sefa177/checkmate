@@ -1,0 +1,925 @@
+use shakmaty::{
+    fen::Fen, uci::UciMove, Bitboard, CastlingMode, Chess, Color, EnPassantMode, FromSetup, Move,
+    Position, Role, Square,
+};
+use std::str::FromStr;
+
+pub const CLASS_BRILLIANT: usize = 0;
+pub const CLASS_GREAT: usize = 1;
+pub const CLASS_BEST: usize = 2;
+pub const CLASS_EXCELLENT: usize = 3;
+pub const CLASS_GOOD: usize = 4;
+pub const CLASS_BOOK: usize = 5;
+pub const CLASS_INACCURACY: usize = 6;
+pub const CLASS_MISS: usize = 7;
+pub const CLASS_MISTAKE: usize = 8;
+pub const CLASS_BLUNDER: usize = 9;
+pub const CLASS_TRICKY: usize = 10;
+pub const CLASS_COUNT: usize = 11;
+
+pub struct ReviewConfig {
+    pub cp_win_scale: f64,
+    pub mate_cp: i32,
+    pub best_loss: f64,
+    pub excellent_loss: f64,
+    pub good_loss: f64,
+    pub inaccuracy_loss: f64,
+    pub mistake_loss: f64,
+    pub cp_clamp: f64,
+    pub mate_floor_cp: f64,
+    pub brilliant_material_loss: i32,
+    pub brilliant_before_max: f64,
+    pub brilliant_after_min: f64,
+    pub great_second_best_gap: f64,
+    pub great_rescue_before_max: f64,
+    pub great_rescue_after_min: f64,
+    pub tricky_reply_gap: f64,
+    pub forced_check_max_legal_moves: usize,
+    pub miss_min_loss: f64,
+    pub miss_before_min: f64,
+    pub miss_after_max: f64,
+    pub accuracy_scale: f64,
+    pub accuracy_exponent: f64,
+    pub accuracy_offset: f64,
+    pub accuracy_bonus: f64,
+    pub harmonic_floor: f64,
+    pub volatility_window_divisor: usize,
+    pub volatility_window_min: usize,
+    pub volatility_window_max: usize,
+    pub volatility_weight_min: f64,
+    pub volatility_weight_max: f64,
+    pub quick_nodes: u64,
+    pub deep_nodes: u64,
+    pub multipv: u32,
+}
+
+pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
+    cp_win_scale: 0.00368208,
+    mate_cp: 10_000,
+    best_loss: 0.1,
+    excellent_loss: 2.0,
+    good_loss: 5.0,
+    inaccuracy_loss: 10.0,
+    mistake_loss: 20.0,
+    cp_clamp: 1000.0,
+    mate_floor_cp: 9_000.0,
+    brilliant_material_loss: 2,
+    brilliant_before_max: 90.0,
+    brilliant_after_min: 40.0,
+    great_second_best_gap: 10.0,
+    great_rescue_before_max: 45.0,
+    great_rescue_after_min: 50.0,
+    tricky_reply_gap: 10.0,
+    forced_check_max_legal_moves: 2,
+    miss_min_loss: 2.0,
+    miss_before_min: 55.0,
+    miss_after_max: 50.0,
+    accuracy_scale: 103.1668,
+    accuracy_exponent: 0.04354,
+    accuracy_offset: 3.1669,
+    accuracy_bonus: 1.0,
+    harmonic_floor: 0.01,
+    volatility_window_divisor: 10,
+    volatility_window_min: 2,
+    volatility_window_max: 8,
+    volatility_weight_min: 0.5,
+    volatility_weight_max: 12.0,
+    quick_nodes: 400_000,
+    deep_nodes: 2_000_000,
+    multipv: 2,
+};
+
+const _: () = assert!(
+    REVIEW_CONFIG.cp_win_scale > 0.0
+        && REVIEW_CONFIG.mate_cp > 0
+        && REVIEW_CONFIG.best_loss >= 0.0
+        && REVIEW_CONFIG.best_loss < REVIEW_CONFIG.excellent_loss
+        && REVIEW_CONFIG.excellent_loss < REVIEW_CONFIG.good_loss
+        && REVIEW_CONFIG.good_loss < REVIEW_CONFIG.inaccuracy_loss
+        && REVIEW_CONFIG.inaccuracy_loss < REVIEW_CONFIG.mistake_loss
+        && REVIEW_CONFIG.cp_clamp > 0.0
+        && REVIEW_CONFIG.mate_floor_cp > REVIEW_CONFIG.cp_clamp
+        && REVIEW_CONFIG.mate_floor_cp < REVIEW_CONFIG.mate_cp as f64
+        && REVIEW_CONFIG.brilliant_material_loss > 0
+        && REVIEW_CONFIG.brilliant_before_max > REVIEW_CONFIG.brilliant_after_min
+        && REVIEW_CONFIG.brilliant_after_min > 0.0
+        && REVIEW_CONFIG.great_second_best_gap > 0.0
+        && REVIEW_CONFIG.tricky_reply_gap > 0.0
+        && REVIEW_CONFIG.great_rescue_before_max < 50.0
+        && REVIEW_CONFIG.great_rescue_after_min >= 50.0
+        && REVIEW_CONFIG.forced_check_max_legal_moves > 0
+        && REVIEW_CONFIG.miss_min_loss > REVIEW_CONFIG.best_loss
+        && REVIEW_CONFIG.miss_before_min > REVIEW_CONFIG.miss_after_max
+        && REVIEW_CONFIG.accuracy_scale > 0.0
+        && REVIEW_CONFIG.accuracy_exponent > 0.0
+        && REVIEW_CONFIG.harmonic_floor > 0.0
+        && REVIEW_CONFIG.volatility_window_divisor > 0
+        && REVIEW_CONFIG.volatility_window_min > 0
+        && REVIEW_CONFIG.volatility_window_min <= REVIEW_CONFIG.volatility_window_max
+        && REVIEW_CONFIG.volatility_weight_min > 0.0
+        && REVIEW_CONFIG.volatility_weight_min <= REVIEW_CONFIG.volatility_weight_max
+        && REVIEW_CONFIG.quick_nodes >= 100_000
+        && REVIEW_CONFIG.deep_nodes >= REVIEW_CONFIG.quick_nodes
+        && REVIEW_CONFIG.multipv >= 2
+);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoveLoss {
+    pub before: f64,
+    pub after: f64,
+    pub win_loss: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MoveScore<'a> {
+    pub before_cp: i32,
+    pub after_cp: i32,
+    pub second_best_cp: Option<i32>,
+    pub opponent_second_best_cp: Option<i32>,
+    pub best_uci: Option<&'a str>,
+    pub previous_class: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClassifiedMove {
+    pub class: usize,
+    pub accuracy: f64,
+    pub loss: MoveLoss,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Opening {
+    pub eco: &'static str,
+    pub name: &'static str,
+}
+
+pub fn win_pct(cp: f64) -> f64 {
+    if cp >= REVIEW_CONFIG.mate_floor_cp {
+        return 100.0;
+    }
+    if cp <= -REVIEW_CONFIG.mate_floor_cp {
+        return 0.0;
+    }
+    let cp = cp.clamp(-REVIEW_CONFIG.cp_clamp, REVIEW_CONFIG.cp_clamp);
+    100.0 / (1.0 + (-REVIEW_CONFIG.cp_win_scale * cp).exp())
+}
+
+pub fn player_win_pct(cp: f64, color: Color) -> f64 {
+    let white = win_pct(cp);
+    if color == Color::White {
+        white
+    } else {
+        100.0 - white
+    }
+}
+
+pub fn move_loss(before_cp: i32, after_cp: i32, color: Color) -> MoveLoss {
+    let before = player_win_pct(f64::from(before_cp), color);
+    let after = player_win_pct(f64::from(after_cp), color);
+    MoveLoss {
+        before,
+        after,
+        win_loss: (before - after).max(0.0),
+    }
+}
+
+pub fn move_accuracy(win_loss: f64) -> f64 {
+    (REVIEW_CONFIG.accuracy_scale * (-REVIEW_CONFIG.accuracy_exponent * win_loss.max(0.0)).exp()
+        - REVIEW_CONFIG.accuracy_offset
+        + REVIEW_CONFIG.accuracy_bonus)
+        .clamp(0.0, 100.0)
+}
+
+/// Lichess game accuracy for one side: mean of the volatility-weighted and the harmonic mean.
+/// `wins`: White's win% for every position; `acc`: accuracy of move `i` (`wins[i] -> wins[i + 1]`).
+pub fn game_accuracy(
+    wins: &[f64],
+    acc: &[Option<f64>],
+    white_first: bool,
+    white: bool,
+) -> Option<f64> {
+    let window = (wins.len() / REVIEW_CONFIG.volatility_window_divisor).clamp(
+        REVIEW_CONFIG.volatility_window_min,
+        REVIEW_CONFIG.volatility_window_max,
+    );
+    let (mut weighted, mut weights, mut inverse, mut count) = (0.0, 0.0, 0.0, 0usize);
+    for (i, accuracy) in acc.iter().enumerate() {
+        let Some(accuracy) = *accuracy else { continue };
+        if i + 1 >= wins.len() || (i % 2 == 0) != (white_first == white) {
+            continue;
+        }
+        let start = i
+            .saturating_sub(window - 2)
+            .min(wins.len().saturating_sub(window));
+        let values = &wins[start..(start + window).min(wins.len())];
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let deviation = (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
+            / values.len() as f64)
+            .sqrt()
+            .clamp(
+                REVIEW_CONFIG.volatility_weight_min,
+                REVIEW_CONFIG.volatility_weight_max,
+            );
+        weighted += accuracy * deviation;
+        weights += deviation;
+        inverse += 1.0 / accuracy.max(REVIEW_CONFIG.harmonic_floor);
+        count += 1;
+    }
+    (count > 0).then(|| 0.5 * (weighted / weights + count as f64 / inverse))
+}
+
+pub fn classify_move(
+    position: &Chess,
+    played: &Move,
+    next: &Chess,
+    previous_move: Option<&Move>,
+    score: MoveScore<'_>,
+) -> ClassifiedMove {
+    let side = position.turn();
+    let played_uci = played.to_uci(CastlingMode::Standard).to_string();
+    let best_move = score.best_uci == Some(played_uci.as_str());
+    let mut loss = move_loss(score.before_cp, score.after_cp, side);
+    if best_move {
+        loss.win_loss = 0.0; // the engine's own move cannot lose to the engine; ignore search noise
+    }
+    let best = best_move || loss.win_loss <= REVIEW_CONFIG.best_loss;
+    let second_best_gap = score.second_best_cp.map(|cp| {
+        (player_win_pct(f64::from(score.before_cp), side) - player_win_pct(f64::from(cp), side))
+            .max(0.0)
+    });
+    let recapture = played.is_capture()
+        && previous_move
+            .is_some_and(|previous| previous.is_capture() && previous.to() == played.to());
+    let forced_check = next.is_check()
+        && position.legal_moves().len() <= REVIEW_CONFIG.forced_check_max_legal_moves;
+    let book = is_book_position(next);
+    // win% if the best move had not been found: must not already be won
+    let alternative = score.second_best_cp.map_or(loss.before, |cp| {
+        player_win_pct(f64::from(cp), side).min(loss.before)
+    });
+
+    let class = if book {
+        CLASS_BOOK
+    } else if (best || loss.win_loss <= REVIEW_CONFIG.excellent_loss)
+        && alternative < REVIEW_CONFIG.brilliant_before_max
+        && loss.after > REVIEW_CONFIG.brilliant_after_min
+        && is_material_sacrifice(position, played, previous_move)
+    {
+        CLASS_BRILLIANT
+    } else if score
+        .previous_class
+        .is_some_and(|class| matches!(class, CLASS_MISTAKE | CLASS_BLUNDER))
+        && !best
+        && loss.win_loss >= REVIEW_CONFIG.miss_min_loss
+        && loss.before >= REVIEW_CONFIG.miss_before_min
+        && loss.after <= REVIEW_CONFIG.miss_after_max
+    {
+        CLASS_MISS
+    } else if best
+        && loss.win_loss <= REVIEW_CONFIG.excellent_loss
+        && !recapture
+        && !forced_check
+        && (second_best_gap.is_some_and(|gap| gap >= REVIEW_CONFIG.great_second_best_gap)
+            || (loss.before <= REVIEW_CONFIG.great_rescue_before_max
+                && loss.after >= REVIEW_CONFIG.great_rescue_after_min))
+    {
+        CLASS_GREAT
+    } else if best {
+        CLASS_BEST
+    } else {
+        if loss.win_loss <= REVIEW_CONFIG.excellent_loss {
+            CLASS_EXCELLENT
+        } else if loss.win_loss <= REVIEW_CONFIG.good_loss {
+            CLASS_GOOD
+        } else if loss.win_loss <= REVIEW_CONFIG.inaccuracy_loss {
+            CLASS_INACCURACY
+        } else if loss.win_loss <= REVIEW_CONFIG.mistake_loss {
+            CLASS_MISTAKE
+        } else {
+            CLASS_BLUNDER
+        }
+    };
+
+    let class = if matches!(class, CLASS_EXCELLENT | CLASS_GOOD)
+        && is_tricky(
+            position,
+            played,
+            previous_move,
+            score.best_uci,
+            score.after_cp,
+            score.opponent_second_best_cp,
+        ) {
+        CLASS_TRICKY
+    } else {
+        class
+    };
+
+    ClassifiedMove {
+        class,
+        accuracy: if book {
+            100.0
+        } else {
+            move_accuracy(loss.win_loss)
+        },
+        loss,
+    }
+}
+
+pub fn material_value(role: Role) -> i32 {
+    match role {
+        Role::Pawn => 1,
+        Role::Knight | Role::Bishop => 3,
+        Role::Rook => 5,
+        Role::Queen => 9,
+        Role::King => 100,
+    }
+}
+
+pub fn static_exchange(position: &Chess, square: Square) -> i32 {
+    let Some(capture) = position
+        .legal_moves()
+        .into_iter()
+        .filter(|movement| movement.to() == square && movement.is_capture())
+        .min_by_key(|movement| material_value(movement.role()))
+    else {
+        return 0;
+    };
+    let Ok(next) = position.clone().play(&capture) else {
+        return 0;
+    };
+    (capture.capture().map_or(0, material_value) - static_exchange(&next, square)).max(0)
+}
+
+/// Most material the side to move nets by capturing a piece (pawns and king excluded as victims).
+fn best_grab(position: &Chess) -> i32 {
+    let board = position.board();
+    (board.by_color(!position.turn()))
+        .into_iter()
+        .filter(|&square| !matches!(board.role_at(square), Some(Role::Pawn | Role::King)))
+        .map(|square| static_exchange(position, square))
+        .max()
+        .unwrap_or(0)
+}
+
+/// `position` with the other side to move: what the opponent could already grab before our move.
+fn standing_grab(position: &Chess) -> i32 {
+    let fen = Fen::from_position(position.clone(), EnPassantMode::Legal).to_string();
+    let mut parts: Vec<&str> = fen.split(' ').collect();
+    if parts.len() < 4 {
+        return 0;
+    }
+    parts[1] = if parts[1] == "w" { "b" } else { "w" };
+    parts[3] = "-";
+    Fen::from_ascii(parts.join(" ").as_bytes())
+        .ok()
+        .and_then(|fen| fen.into_position::<Chess>(CastlingMode::Standard).ok())
+        .map_or(0, |flipped| best_grab(&flipped))
+}
+
+/// A real piece sacrifice: the move newly offers the opponent a knight/bishop/rook/queen worth at
+/// least `brilliant_material_loss` points net of what the move itself captured and of what the
+/// opponent could already take. Pawn grabs, recaptures, check escapes, promotions and king moves never count.
+pub fn is_material_sacrifice(
+    position: &Chess,
+    movement: &Move,
+    previous_move: Option<&Move>,
+) -> bool {
+    let Some((_, target, promotion)) = normal_move(movement) else {
+        return false;
+    };
+    if movement.role() == Role::King
+        || promotion.is_some()
+        || position.is_check()
+        || previous_move.is_some_and(|previous| {
+            previous.is_capture() && previous.to() == target && movement.is_capture()
+        })
+    {
+        return false;
+    }
+    let Ok(next) = position.clone().play(movement) else {
+        return false;
+    };
+    let offered = best_grab(&next);
+    // a check forces the reply, so threats that stood before the move no longer compete with it
+    let standing = if next.is_check() {
+        0
+    } else {
+        standing_grab(position)
+    };
+    let already = standing.max(movement.capture().map_or(0, material_value));
+    offered - already >= REVIEW_CONFIG.brilliant_material_loss
+}
+
+/// chess.com "Tricky" threat: a sacrifice, a mate threat or a fork (a check counts as a target).
+/// Retreats, promotions and recaptures never count.
+fn is_threat(position: &Chess, movement: &Move, previous_move: Option<&Move>) -> bool {
+    let Some((from, to, promotion)) = normal_move(movement) else {
+        return false;
+    };
+    let me = position.turn();
+    let back = |square: Square| {
+        if me == Color::White {
+            square.rank() as i32
+        } else {
+            7 - square.rank() as i32
+        }
+    };
+    let recapture = movement.is_capture()
+        && previous_move.is_some_and(|previous| previous.is_capture() && previous.to() == to);
+    if promotion.is_some() || recapture || (!movement.is_capture() && back(to) < back(from)) {
+        return false;
+    }
+    if is_material_sacrifice(position, movement, previous_move) {
+        return true;
+    }
+    let Ok(next) = position.clone().play(movement) else {
+        return false;
+    };
+    let (board, occupied) = (next.board(), next.board().occupied());
+    let targets = (board.attacks_from(to) & board.by_color(!me))
+        .into_iter()
+        .filter(|&square| {
+            let role = board.role_at(square).unwrap();
+            role != Role::King
+                && (material_value(role) > material_value(movement.role())
+                    || (board.attacks_to(square, !me, occupied) & !Bitboard::from_square(square))
+                        .is_empty())
+        })
+        .count();
+    if targets + usize::from(next.is_check()) >= 2 {
+        return true;
+    }
+    if next.is_check() || has_mate_in_one(position) {
+        return false;
+    }
+    let mut setup = next.into_setup(EnPassantMode::Legal);
+    (setup.turn, setup.ep_square) = (me, None);
+    Chess::from_setup(setup, CastlingMode::Standard).is_ok_and(|passed| has_mate_in_one(&passed))
+}
+
+fn has_mate_in_one(position: &Chess) -> bool {
+    position.legal_moves().iter().any(|movement| {
+        position
+            .clone()
+            .play(movement)
+            .is_ok_and(|next| next.is_checkmate())
+    })
+}
+
+/// Tricky: the move is a threat and the engine's best move is not.
+fn is_tricky(
+    position: &Chess,
+    movement: &Move,
+    previous_move: Option<&Move>,
+    best_uci: Option<&str>,
+    after_cp: i32,
+    opponent_second_best_cp: Option<i32>,
+) -> bool {
+    let opponent = !position.turn();
+    let only_one_good_reply = opponent_second_best_cp.is_some_and(|second| {
+        (player_win_pct(f64::from(after_cp), opponent)
+            - player_win_pct(f64::from(second), opponent))
+        .max(0.0)
+            >= REVIEW_CONFIG.tricky_reply_gap
+    });
+    only_one_good_reply
+        && is_threat(position, movement, previous_move)
+        && !best_uci
+            .and_then(|uci| UciMove::from_str(uci).ok())
+            .and_then(|uci| uci.to_move(position).ok())
+            .is_some_and(|best| is_threat(position, &best, previous_move))
+}
+
+fn normal_move(movement: &Move) -> Option<(Square, Square, Option<Role>)> {
+    match movement.to_uci(CastlingMode::Standard) {
+        UciMove::Normal {
+            from,
+            to,
+            promotion,
+        } => Some((from, to, promotion)),
+        _ => None,
+    }
+}
+
+pub fn opening_position_key(fen: &str) -> String {
+    fen.split_whitespace().take(4).collect::<Vec<_>>().join(" ")
+}
+
+fn position_key(position: &Chess) -> String {
+    opening_position_key(&Fen::from_position(position.clone(), EnPassantMode::Legal).to_string())
+}
+
+fn position_hash(key: &str) -> u64 {
+    key.bytes().fold(0xcbf29ce484222325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
+fn opening_index(position: &Chess) -> Option<u16> {
+    static DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openings.bin"));
+    let count = u32::from_le_bytes(DATA.get(..4)?.try_into().ok()?) as usize;
+    let entries_start = 6usize;
+    let entry_size = 10usize;
+    let hash = position_hash(&position_key(position));
+    let mut left = 0usize;
+    let mut right = count;
+    while left < right {
+        let middle = left + (right - left) / 2;
+        let at = entries_start + middle * entry_size;
+        let found = u64::from_le_bytes(DATA.get(at..at + 8)?.try_into().ok()?);
+        match found.cmp(&hash) {
+            std::cmp::Ordering::Less => left = middle + 1,
+            std::cmp::Ordering::Greater => right = middle,
+            std::cmp::Ordering::Equal => {
+                return Some(u16::from_le_bytes(
+                    DATA.get(at + 8..at + 10)?.try_into().ok()?,
+                ));
+            }
+        }
+    }
+    None
+}
+
+pub fn is_book_position(position: &Chess) -> bool {
+    opening_index(position).is_some()
+}
+
+pub fn lookup_opening(position: &Chess) -> Option<Opening> {
+    static DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openings.bin"));
+    let metadata = usize::from(opening_index(position)?);
+    if metadata == usize::from(u16::MAX) {
+        return None;
+    }
+    let count = u32::from_le_bytes(DATA.get(..4)?.try_into().ok()?) as usize;
+    let metadata_count = u16::from_le_bytes(DATA.get(4..6)?.try_into().ok()?) as usize;
+    if metadata >= metadata_count {
+        return None;
+    }
+    let offsets_start = 6usize.checked_add(count.checked_mul(10)?)?;
+    let metadata_start = offsets_start.checked_add(metadata_count.checked_mul(4)?)?;
+    if metadata_start > DATA.len() {
+        return None;
+    }
+    let offset_at = offsets_start + metadata * 4;
+    let record = metadata_start.checked_add(u32::from_le_bytes(
+        DATA.get(offset_at..offset_at + 4)?.try_into().ok()?,
+    ) as usize)?;
+    let eco = std::str::from_utf8(DATA.get(record..record + 3)?).ok()?;
+    let name_len = u16::from_le_bytes(DATA.get(record + 3..record + 5)?.try_into().ok()?) as usize;
+    let name = std::str::from_utf8(DATA.get(record + 5..record + 5 + name_len)?).ok()?;
+    Some(Opening { eco, name })
+}
+
+pub fn opening_for_game(positions: &[Chess]) -> Option<Opening> {
+    positions.iter().rev().find_map(lookup_opening)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shakmaty::san::San;
+
+    fn position(moves: &[&str]) -> Chess {
+        moves.iter().fold(Chess::default(), |position, san| {
+            let movement = San::from_ascii(san.as_bytes())
+                .unwrap()
+                .to_move(&position)
+                .unwrap();
+            position.play(&movement).unwrap()
+        })
+    }
+
+    fn classified(before: f64, after: f64) -> usize {
+        let position: Chess = Fen::from_ascii(b"4k3/8/8/8/8/8/4P3/4K3 w - - 0 1")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let movement = San::from_ascii(b"e3").unwrap().to_move(&position).unwrap();
+        let next = position.clone().play(&movement).unwrap();
+        let before_cp =
+            ((before / (100.0 - before)).ln() / REVIEW_CONFIG.cp_win_scale).round() as i32;
+        let after_cp = ((after / (100.0 - after)).ln() / REVIEW_CONFIG.cp_win_scale).round() as i32;
+        classify_move(
+            &position,
+            &movement,
+            &next,
+            None,
+            MoveScore {
+                before_cp,
+                after_cp,
+                second_best_cp: None,
+                opponent_second_best_cp: None,
+                best_uci: None,
+                previous_class: None,
+            },
+        )
+        .class
+    }
+
+    fn snapshot(
+        pgn: &str,
+        evaluations: &[i32],
+        best_moves: &[Option<&str>],
+    ) -> ([usize; CLASS_COUNT], [f64; 2]) {
+        let mut positions = vec![Chess::default()];
+        let mut moves = Vec::new();
+        for token in pgn.split_whitespace() {
+            let san = token.trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '.');
+            if san.is_empty() || matches!(san, "*" | "1-0" | "0-1" | "1/2-1/2") {
+                continue;
+            }
+            let movement = San::from_ascii(san.as_bytes())
+                .unwrap()
+                .to_move(positions.last().unwrap())
+                .unwrap();
+            let next = positions.last().unwrap().clone().play(&movement).unwrap();
+            moves.push(movement);
+            positions.push(next);
+        }
+        assert_eq!(evaluations.len(), positions.len());
+        assert_eq!(best_moves.len(), moves.len());
+
+        let mut counts = [0; CLASS_COUNT];
+        let mut acc = Vec::new();
+        let mut classes = Vec::new();
+        for (index, movement) in moves.iter().enumerate() {
+            let classified = classify_move(
+                &positions[index],
+                movement,
+                &positions[index + 1],
+                index.checked_sub(1).map(|previous| &moves[previous]),
+                MoveScore {
+                    before_cp: evaluations[index],
+                    after_cp: evaluations[index + 1],
+                    second_best_cp: None,
+                    opponent_second_best_cp: None,
+                    best_uci: best_moves[index],
+                    previous_class: index.checked_sub(1).map(|previous| classes[previous]),
+                },
+            );
+            counts[classified.class] += 1;
+            acc.push(Some(classified.accuracy));
+            classes.push(classified.class);
+        }
+        let wins: Vec<f64> = evaluations
+            .iter()
+            .map(|&cp| win_pct(f64::from(cp)))
+            .collect();
+        (
+            counts,
+            [true, false].map(|white| game_accuracy(&wins, &acc, true, white).unwrap_or(0.0)),
+        )
+    }
+
+    #[test]
+    fn win_percentage_and_side_perspective_handle_mates() {
+        assert_eq!(win_pct(0.0), 50.0);
+        assert_eq!(win_pct(10_000.0), 100.0);
+        assert_eq!(win_pct(-10_000.0), 0.0);
+        assert_eq!(player_win_pct(250.0, Color::Black), 100.0 - win_pct(250.0));
+        assert!(move_loss(400, 0, Color::White).win_loss > 30.0);
+        assert!(move_loss(-400, 0, Color::Black).win_loss > 30.0);
+        assert_eq!(move_loss(0, 400, Color::White).win_loss, 0.0);
+    }
+
+    #[test]
+    fn classification_thresholds_are_configured() {
+        assert_eq!(classified(50.0, 50.0), CLASS_BEST);
+        assert_eq!(classified(50.0, 49.8), CLASS_EXCELLENT);
+        assert_eq!(classified(50.0, 47.9), CLASS_GOOD);
+        assert_eq!(classified(50.0, 44.9), CLASS_INACCURACY);
+        assert_eq!(classified(50.0, 39.9), CLASS_MISTAKE);
+        assert_eq!(classified(50.0, 29.9), CLASS_BLUNDER);
+    }
+
+    #[test]
+    fn accuracy_formula_and_lichess_game_score() {
+        assert!(
+            (move_accuracy(4.0) - (103.1668 * (-0.04354_f64 * 4.0).exp() - 3.1669 + 1.0)).abs()
+                < 1e-10
+        );
+        assert_eq!(move_accuracy(0.0), 100.0);
+        assert_eq!(move_accuracy(200.0), 0.0);
+        assert_eq!(game_accuracy(&[50.0], &[], true, true), None);
+        assert_eq!(
+            game_accuracy(&[50.0, 50.0], &[Some(100.0)], true, true),
+            Some(100.0)
+        );
+        assert_eq!(
+            game_accuracy(&[50.0, 50.0], &[Some(100.0)], true, false),
+            None
+        );
+        let accuracy =
+            game_accuracy(&[50.0, 50.0, 80.0], &[Some(100.0), Some(20.0)], true, false).unwrap();
+        assert!((accuracy - 20.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn winning_chances_are_clamped_like_lichess() {
+        assert_eq!(win_pct(2000.0), win_pct(1000.0));
+        assert!(win_pct(1000.0) < 98.0);
+        assert_eq!(win_pct(9_990.0), 100.0);
+    }
+
+    #[test]
+    fn opening_lookup_uses_position_and_recognizes_transpositions() {
+        let ruy = position(&["e4", "e5", "Nf3", "Nc6", "Bb5"]);
+        let opening = lookup_opening(&ruy).unwrap();
+        assert_eq!(opening.eco, "C60");
+        assert!(opening.name.contains("Ruy Lopez"));
+
+        let nimzo = position(&["d4", "Nf6", "c4", "e6", "Nc3", "Bb4"]);
+        let opening = lookup_opening(&nimzo).unwrap();
+        assert_eq!(opening.eco, "E20");
+        assert!(opening.name.contains("Nimzo-Indian"));
+
+        let reti_order = position(&["Nf3", "d5", "d4"]);
+        let queen_pawn_order = position(&["d4", "d5", "Nf3"]);
+        assert_eq!(position_key(&reti_order), position_key(&queen_pawn_order));
+        assert!(lookup_opening(&reti_order).is_some());
+        assert_eq!(
+            lookup_opening(&reti_order),
+            lookup_opening(&queen_pawn_order)
+        );
+        assert_eq!(
+            opening_position_key("8/8/8/8/8/8/8/K6k w - - 14 29"),
+            "8/8/8/8/8/8/8/K6k w - -"
+        );
+        assert_ne!(
+            opening_position_key("8/8/8/8/8/8/8/K6k w - -"),
+            opening_position_key("8/8/8/8/8/8/8/K6k b - -")
+        );
+        assert_ne!(
+            opening_position_key("8/8/8/8/8/8/8/K6k w K -"),
+            opening_position_key("8/8/8/8/8/8/8/K6k w - -")
+        );
+        assert_ne!(
+            opening_position_key("8/8/8/8/8/8/8/K6k w - e3"),
+            opening_position_key("8/8/8/8/8/8/8/K6k w - -")
+        );
+        assert!(is_book_position(&nimzo));
+    }
+
+    #[test]
+    fn brilliant_and_great_require_material_or_a_unique_best_move() {
+        let position: Chess = Fen::from_ascii(b"4k3/8/8/8/8/8/R7/4K3 w - - 0 1")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let movement = San::from_ascii(b"Rh2").unwrap().to_move(&position).unwrap();
+        let next = position.clone().play(&movement).unwrap();
+        let result = classify_move(
+            &position,
+            &movement,
+            &next,
+            None,
+            MoveScore {
+                before_cp: 0,
+                after_cp: 0,
+                second_best_cp: Some(-500),
+                opponent_second_best_cp: None,
+                best_uci: Some("a2h2"),
+                previous_class: None,
+            },
+        );
+        assert_eq!(result.class, CLASS_GREAT);
+
+        let sacrifice_position: Chess = Fen::from_ascii(b"1b2k3/8/8/8/8/8/R7/4K3 w - - 0 1")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let sacrifice = San::from_ascii(b"Ra7")
+            .unwrap()
+            .to_move(&sacrifice_position)
+            .unwrap();
+        let after_sacrifice = sacrifice_position.clone().play(&sacrifice).unwrap();
+        let result = classify_move(
+            &sacrifice_position,
+            &sacrifice,
+            &after_sacrifice,
+            None,
+            MoveScore {
+                before_cp: 100,
+                after_cp: 100,
+                second_best_cp: None,
+                opponent_second_best_cp: None,
+                best_uci: Some("a2a7"),
+                previous_class: None,
+            },
+        );
+        assert_eq!(result.class, CLASS_BRILLIANT);
+    }
+
+    #[test]
+    fn pawn_pushes_and_pawn_grabs_are_never_sacrifices() {
+        // 1.e4 / 1.b4 style pushes, plus a pawn left en prise: none is a piece sacrifice.
+        for (fen, san) in [
+            (
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "e4",
+            ),
+            (
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                "b4",
+            ),
+            ("4k3/8/3b4/8/8/8/1P6/4K3 w - - 0 1", "b4"),
+        ] {
+            let position: Chess = Fen::from_ascii(fen.as_bytes())
+                .unwrap()
+                .into_position(CastlingMode::Standard)
+                .unwrap();
+            let movement = San::from_ascii(san.as_bytes())
+                .unwrap()
+                .to_move(&position)
+                .unwrap();
+            assert!(
+                !is_material_sacrifice(&position, &movement, None),
+                "{fen} {san}"
+            );
+        }
+    }
+
+    #[test]
+    fn quiet_move_that_hangs_a_piece_is_a_sacrifice_but_saving_it_is_not() {
+        let position: Chess = Fen::from_ascii(b"4k3/8/8/8/8/8/8/R3K3 w - - 0 1")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        // No attackers at all: a rook move is no sacrifice.
+        let movement = San::from_ascii(b"Ra5").unwrap().to_move(&position).unwrap();
+        assert!(!is_material_sacrifice(&position, &movement, None));
+        let attacked: Chess = Fen::from_ascii(b"3bk3/8/8/8/8/8/8/R3K3 w - - 0 1")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let movement = San::from_ascii(b"Ra5").unwrap().to_move(&attacked).unwrap();
+        assert!(is_material_sacrifice(&attacked, &movement, None)); // Bxa5 wins a rook for nothing
+                                                                    // Rook already attacked by the bishop: moving it to safety is no sacrifice.
+        let escaping: Chess = Fen::from_ascii(b"3bk3/8/8/R7/8/8/8/4K3 w - - 0 1")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let movement = San::from_ascii(b"Ra4").unwrap().to_move(&escaping).unwrap();
+        assert!(!is_material_sacrifice(&escaping, &movement, None));
+        // Leaving it en prise while moving another piece is not newly offered.
+        let movement = San::from_ascii(b"Kd2").unwrap().to_move(&escaping).unwrap();
+        assert!(!is_material_sacrifice(&escaping, &movement, None));
+    }
+
+    #[test]
+    fn fork_that_is_not_the_best_move_is_tricky() {
+        let position: Chess = Fen::from_ascii(b"r3k3/8/8/3N4/8/8/8/4K3 w - - 0 1")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let movement = San::from_ascii(b"Nc7+")
+            .unwrap()
+            .to_move(&position)
+            .unwrap();
+        let next = position.clone().play(&movement).unwrap();
+        let class = |best_uci| {
+            classify_move(
+                &position,
+                &movement,
+                &next,
+                None,
+                MoveScore {
+                    before_cp: 0,
+                    after_cp: -40,
+                    second_best_cp: None,
+                    opponent_second_best_cp: Some(500),
+                    best_uci,
+                    previous_class: None,
+                },
+            )
+            .class
+        };
+        assert_eq!(class(Some("e1e2")), CLASS_TRICKY);
+        assert_eq!(class(Some("d5c7")), CLASS_BEST);
+    }
+
+    #[test]
+    fn sample_pgn_review_snapshots() {
+        let ruy = snapshot(
+            "1. e4 e5 2. Nf3 Nc6 3. Bb5 *",
+            &[0, 0, 0, 0, 0, 0],
+            &[None; 5],
+        );
+        let nimzo = snapshot(
+            "1. d4 Nf6 2. c4 e6 3. Nc3 Bb4 *",
+            &[0, 0, 0, 0, 0, 0, 0],
+            &[None; 6],
+        );
+        let missed = snapshot(
+            "1. e4 a6 2. Qh5 h6 *",
+            &[0, 0, 0, -400, 400],
+            &[None, None, Some("e2e4"), Some("b8c6")],
+        );
+        assert_eq!(ruy.0, [0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0]);
+        assert_eq!(ruy.1, [100.0, 100.0]);
+        assert_eq!(nimzo.0, [0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0]);
+        assert_eq!(nimzo.1, [100.0, 100.0]);
+        assert_eq!(missed.0, [0, 0, 0, 0, 0, 2, 0, 1, 0, 1, 0]);
+        assert!(missed.1[0] < 100.0 && missed.1[1] < missed.1[0]);
+    }
+}
