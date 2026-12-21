@@ -909,13 +909,16 @@ impl CheckmateApp {
     }
 
     fn analysis_controls(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Open PGN…").clicked() {
                 self.open_pgn(ui.ctx());
             }
             if ui.button("Paste PGN").clicked() {
                 self.pgn_text.clear();
                 self.pgn_dialog = true;
+            }
+            if ui.button("Sefa's Immortal Game").clicked() {
+                self.load_pgn_contents(include_str!("../data/immortal.pgn"));
             }
         });
         if self.analysis_running {
