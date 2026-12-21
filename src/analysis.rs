@@ -56,7 +56,7 @@ pub struct ReviewConfig {
 pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     cp_win_scale: 0.00368208,
     mate_cp: 10_000,
-    best_loss: 0.1,
+    best_loss: 0.35,
     excellent_loss: 2.0,
     good_loss: 5.0,
     inaccuracy_loss: 10.0,
@@ -66,7 +66,7 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     brilliant_material_loss: 2,
     brilliant_before_max: 90.0,
     brilliant_after_min: 40.0,
-    great_second_best_gap: 10.0,
+    great_second_best_gap: 16.8,
     great_rescue_before_max: 45.0,
     great_rescue_after_min: 50.0,
     tricky_reply_gap: 10.0,
@@ -226,6 +226,27 @@ pub fn game_accuracy(
         count += 1;
     }
     (count > 0).then(|| 0.5 * (weighted / weights + count as f64 / inverse))
+}
+
+/// Rough rating guess from one game's accuracy: linear between hand-picked anchors, not calibrated.
+pub fn estimated_rating(accuracy: f64) -> i32 {
+    const ANCHORS: [(f64, f64); 7] = [
+        (50.0, 400.0),
+        (60.0, 800.0),
+        (70.0, 1200.0),
+        (80.0, 1700.0),
+        (90.0, 2300.0),
+        (95.0, 2700.0),
+        (100.0, 3000.0),
+    ];
+    let accuracy = accuracy.clamp(50.0, 100.0);
+    let i = ANCHORS
+        .iter()
+        .position(|&(a, _)| accuracy <= a)
+        .unwrap_or(6)
+        .max(1);
+    let ((a0, r0), (a1, r1)) = (ANCHORS[i - 1], ANCHORS[i]);
+    (r0 + (accuracy - a0) / (a1 - a0) * (r1 - r0)).round() as i32
 }
 
 pub fn classify_move(
@@ -685,7 +706,8 @@ mod tests {
     #[test]
     fn classification_thresholds_are_configured() {
         assert_eq!(classified(50.0, 50.0), CLASS_BEST);
-        assert_eq!(classified(50.0, 49.8), CLASS_EXCELLENT);
+        assert_eq!(classified(50.0, 49.8), CLASS_BEST);
+        assert_eq!(classified(50.0, 49.5), CLASS_EXCELLENT);
         assert_eq!(classified(50.0, 47.9), CLASS_GOOD);
         assert_eq!(classified(50.0, 44.9), CLASS_INACCURACY);
         assert_eq!(classified(50.0, 39.9), CLASS_MISTAKE);
@@ -712,6 +734,13 @@ mod tests {
         let accuracy =
             game_accuracy(&[50.0, 50.0, 80.0], &[Some(100.0), Some(20.0)], true, false).unwrap();
         assert!((accuracy - 20.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn estimated_rating_interpolates_and_clamps() {
+        assert_eq!(estimated_rating(0.0), 400);
+        assert_eq!(estimated_rating(85.0), 2000);
+        assert_eq!(estimated_rating(100.0), 3000);
     }
 
     #[test]

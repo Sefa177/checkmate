@@ -467,6 +467,7 @@ fn worker(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn bundled_engine() -> Result<PathBuf, String> {
     static STOCKFISH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/stockfish.bin"));
     if STOCKFISH.is_empty() {
@@ -492,4 +493,16 @@ fn bundled_engine() -> Result<PathBuf, String> {
             .map_err(|error| format!("Could not make Stockfish executable: {error}"))?;
     }
     Ok(path)
+}
+
+#[cfg(target_os = "android")]
+fn bundled_engine() -> Result<PathBuf, String> {
+    let maps = std::fs::read_to_string("/proc/self/maps")
+        .map_err(|error| format!("Could not locate native libraries: {error}"))?;
+    maps.lines()
+        .filter(|line| line.ends_with("/libcheckmate.so"))
+        .filter_map(|line| line.find('/').map(|at| Path::new(&line[at..])))
+        .map(|library| library.with_file_name("libstockfish.so"))
+        .find(|path| path.is_file())
+        .ok_or_else(|| "Stockfish was not found in Android's native library directory".to_owned())
 }

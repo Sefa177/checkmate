@@ -13,6 +13,8 @@ use eframe::egui::{
     Stroke, Theme, Ui, Vec2,
 };
 use shakmaty::{san::SanPlus, uci::UciMove, CastlingMode, Color, Piece, Position, Role, Square};
+#[cfg(target_os = "android")]
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::{path::PathBuf, str::FromStr, time::Instant};
 
 const SQUARE_LIGHT: Color32 = Color32::from_rgb(238, 238, 210);
@@ -67,6 +69,12 @@ enum Mode {
     Play,
     Duel,
     Analysis,
+}
+
+#[cfg(target_os = "android")]
+enum PickerEvent {
+    PgnLoaded(Result<Option<String>, String>),
+    PgnSaved(Result<Option<()>, String>),
 }
 
 impl Mode {
@@ -126,11 +134,17 @@ pub struct CheckmateApp {
     fen_text: String,
     pgn_dialog: bool,
     pgn_text: String,
+    #[cfg(target_os = "android")]
+    picker_tx: Sender<PickerEvent>,
+    #[cfg(target_os = "android")]
+    picker_rx: Receiver<PickerEvent>,
 }
 
 impl CheckmateApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let engine = EngineWorker::new(cc.egui_ctx.clone());
+        #[cfg(target_os = "android")]
+        let (picker_tx, picker_rx) = mpsc::channel();
         let mut app = Self {
             engine,
             engine_name: "Loading Stockfish…".into(),
@@ -170,6 +184,10 @@ impl CheckmateApp {
             fen_text: String::new(),
             pgn_dialog: false,
             pgn_text: String::new(),
+            #[cfg(target_os = "android")]
+            picker_tx,
+            #[cfg(target_os = "android")]
+            picker_rx,
         };
         cc.egui_ctx.set_theme(Theme::Dark);
         if let Err(error) = app.engine.start(None) {
@@ -216,6 +234,7 @@ impl CheckmateApp {
         }
         self.invalidate_work();
         self.mode = mode;
+        self.flip_board = mode == Mode::Play && self.human_color == Color::Black;
         self.game = Game::default();
         self.selected = None;
         self.board_drag = false;
@@ -234,6 +253,9 @@ impl CheckmateApp {
 
     fn new_game(&mut self) {
         self.invalidate_work();
+        if self.mode == Mode::Play {
+            self.flip_board = self.human_color == Color::Black;
+        }
         self.game = Game::default();
         self.selected = None;
         self.board_drag = false;
@@ -363,12 +385,39 @@ impl CheckmateApp {
         }
     }
 
-    fn open_pgn(&mut self) {
+    fn open_pgn(&mut self, _ctx: &Context) {
+        #[cfg(not(target_os = "android"))]
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("PGN files", &["pgn"])
             .pick_file()
         {
             self.open_pgn_path(path);
+        }
+        #[cfg(target_os = "android")]
+        {
+            let sender = self.picker_tx.clone();
+            let ctx = _ctx.clone();
+            let result = robius_file_picker::FileDialog::new()
+                .add_filter("PGN files", &["pgn"])
+                .set_mime_type("application/x-chess-pgn")
+                .pick_file(move |result| {
+                    let result = result.map_err(|error| error.to_string()).and_then(|file| {
+                        file.map(|file| {
+                            file.read_bytes()
+                                .map_err(|error| error.to_string())
+                                .and_then(|bytes| {
+                                    String::from_utf8(bytes)
+                                        .map_err(|error| format!("PGN is not UTF-8: {error}"))
+                                })
+                        })
+                        .transpose()
+                    });
+                    let _ = sender.send(PickerEvent::PgnLoaded(result));
+                    ctx.request_repaint();
+                });
+            if let Err(error) = result {
+                self.set_error(format!("Could not open Android file picker: {error}"));
+            }
         }
     }
 
@@ -449,7 +498,7 @@ impl CheckmateApp {
         }
     }
 
-    fn save_pgn(&mut self) {
+    fn save_pgn(&mut self, _ctx: &Context) {
         let Some(result) = self.game.result() else {
             return;
         };
@@ -465,20 +514,52 @@ impl CheckmateApp {
             Mode::Analysis => [None, None],
         };
         let contents = pgn::export(&self.game, result, self.mode.event(), elos);
-        let filename = "checkmate.pgn";
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("PGN files", &["pgn"])
-            .set_file_name(filename)
-            .save_file()
+        #[cfg(not(target_os = "android"))]
         {
-            match pgn::write_file(&path, &contents) {
-                Ok(()) => self.set_message("PGN saved"),
-                Err(error) => self.set_error(error),
+            let filename = "checkmate.pgn";
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("PGN files", &["pgn"])
+                .set_file_name(filename)
+                .save_file()
+            {
+                match pgn::write_file(&path, &contents) {
+                    Ok(()) => self.set_message("PGN saved"),
+                    Err(error) => self.set_error(error),
+                }
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            let sender = self.picker_tx.clone();
+            let ctx = _ctx.clone();
+            if let Err(error) = robius_file_picker::FileDialog::new()
+                .set_file_name("checkmate.pgn")
+                .set_mime_type("application/x-chess-pgn")
+                .save_data(contents.into_bytes(), move |result| {
+                    let result = result
+                        .map_err(|error| error.to_string())
+                        .map(|picked| picked.map(|_| ()));
+                    let _ = sender.send(PickerEvent::PgnSaved(result));
+                    ctx.request_repaint();
+                })
+            {
+                self.set_error(format!("Could not open Android save picker: {error}"));
             }
         }
     }
 
     fn poll_engine(&mut self) {
+        #[cfg(target_os = "android")]
+        while let Ok(event) = self.picker_rx.try_recv() {
+            match event {
+                PickerEvent::PgnLoaded(Ok(Some(contents))) => self.load_pgn_contents(&contents),
+                PickerEvent::PgnLoaded(Ok(None)) => {}
+                PickerEvent::PgnLoaded(Err(error)) => self.set_error(error),
+                PickerEvent::PgnSaved(Ok(Some(()))) => self.set_message("PGN saved"),
+                PickerEvent::PgnSaved(Ok(None)) => {}
+                PickerEvent::PgnSaved(Err(error)) => self.set_error(error),
+            }
+        }
         while let Some(event) = self.engine.try_event() {
             match event {
                 EngineEvent::Ready {
@@ -657,6 +738,7 @@ impl CheckmateApp {
     fn controls(&mut self, ui: &mut Ui) {
         ui.heading("Checkmate");
         ui.label(RichText::new(&self.engine_name).weak());
+        #[cfg(not(target_os = "android"))]
         if ui.button("Select custom Stockfish…").clicked() {
             if let Some(path) = rfd::FileDialog::new().pick_file() {
                 self.invalidate_work();
@@ -749,7 +831,6 @@ impl CheckmateApp {
                 .changed();
         });
         if color_changed {
-            self.flip_board = self.human_color == Color::Black;
             self.new_game();
         }
         strength_picker(
@@ -830,7 +911,7 @@ impl CheckmateApp {
     fn analysis_controls(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if ui.button("Open PGN…").clicked() {
-                self.open_pgn();
+                self.open_pgn(ui.ctx());
             }
             if ui.button("Paste PGN").clicked() {
                 self.pgn_text.clear();
@@ -895,8 +976,48 @@ impl CheckmateApp {
                     ui.add_space(18.0);
                 }
             });
+            self.review_summary(ui);
         }
         self.move_list(ui, true);
+    }
+
+    fn review_summary(&self, ui: &mut Ui) {
+        ui.separator();
+        match analysis::opening_for_game(&self.game.positions) {
+            Some(opening) => ui.strong(format!("{} · {}", opening.eco, opening.name)),
+            None => ui.label("Unknown opening"),
+        };
+        let white_first = self.game.start.turn() == Color::White;
+        let mut counts = [[0usize; 2]; analysis::CLASS_COUNT];
+        for (index, classified) in self.classifications.iter().enumerate() {
+            if let Some(classified) = classified {
+                let side = usize::from((index % 2 == 0) != white_first);
+                counts[classified.class][side] += 1;
+            }
+        }
+        egui::Grid::new("review-summary")
+            .striped(true)
+            .show(ui, |ui| {
+                ui.label("");
+                ui.strong("White");
+                ui.strong("Black");
+                ui.end_row();
+                for (class, name, symbol, color) in LABELS {
+                    ui.colored_label(color, format!("{symbol} {name}"));
+                    for count in counts[class] {
+                        ui.label(count.to_string());
+                    }
+                    ui.end_row();
+                }
+                ui.label("Est. rating");
+                for color in [Color::White, Color::Black] {
+                    ui.label(self.player_accuracy(color).map_or_else(
+                        || "—".into(),
+                        |score| format!("≈{}", analysis::estimated_rating(score)),
+                    ));
+                }
+                ui.end_row();
+            });
     }
 
     fn end_panel(&mut self, ui: &mut Ui) {
@@ -907,7 +1028,7 @@ impl CheckmateApp {
             _ => "Draw",
         });
         if ui.button("Download PGN…").clicked() {
-            self.save_pgn();
+            self.save_pgn(ui.ctx());
         }
     }
 
@@ -1180,6 +1301,26 @@ impl CheckmateApp {
                 }
             }
         }
+        if self.mode == Mode::Analysis {
+            if let (Some(index), Some((_, to))) = (last_move, last_squares) {
+                if let Some(Some(classified)) = self.classifications.get(index) {
+                    let (_, _, symbol, color) = label(classified.class);
+                    let radius = square * 0.2;
+                    let corner = square_center(board_rect, square, cell, to) - Vec2::splat(square / 2.0);
+                    // kept inside the board so edge squares are not clipped
+                    let center = corner.max(board_rect.min + Vec2::splat(radius + 1.0));
+                    painter.circle_filled(center, radius, color);
+                    painter.circle_stroke(center, radius, Stroke::new(1.5_f32, Color32::WHITE));
+                    painter.text(
+                        center,
+                        Align2::CENTER_CENTER,
+                        symbol,
+                        FontId::proportional(radius * 1.2),
+                        Color32::WHITE,
+                    );
+                }
+            }
+        }
         if self.board_drag && response.dragged() {
             if let (Some(from), Some(pointer)) = (self.selected, ctx.pointer_latest_pos()) {
                 if let Some(piece) = board.piece_at(from) {
@@ -1378,19 +1519,30 @@ impl eframe::App for CheckmateApp {
             ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
         }
 
-        egui::SidePanel::right("controls")
-            .resizable(true)
-            .default_width(345.0)
-            .width_range(290.0..=560.0)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.controls(ui));
-            });
+        let screen = ctx.screen_rect();
+        let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if cfg!(target_os = "android") && screen.height() > screen.width() {
+            egui::TopBottomPanel::bottom("controls-portrait")
+                .exact_height(screen.height() * 0.45)
+                .show(ctx, |ui| scroll.show(ui, |ui| self.controls(ui)));
+        } else {
+            egui::SidePanel::right("controls")
+                .resizable(true)
+                .default_width(345.0)
+                .width_range(290.0..=560.0)
+                .show(ctx, |ui| scroll.show(ui, |ui| self.controls(ui)));
+        }
 
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| self.footer(ui));
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            #[cfg(target_os = "android")]
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                self.draw_board(ui, ctx);
+                ui.separator();
+                self.controls(ui);
+            });
+            #[cfg(not(target_os = "android"))]
             ui.with_layout(Layout::top_down(egui::Align::Center), |ui| {
                 self.draw_board(ui, ctx);
             });
@@ -1425,33 +1577,30 @@ fn label(class: usize) -> (usize, &'static str, &'static str, Color32) {
 }
 
 fn draw_piece(painter: &egui::Painter, center: Pos2, size: f32, piece: Piece) {
+    let offset = Vec2::splat(size * 0.035);
+    draw_piece_shape(painter, center + offset, size, piece, true);
+    draw_piece_shape(painter, center, size, piece, false);
+}
+
+fn draw_piece_shape(
+    painter: &egui::Painter,
+    center: Pos2,
+    size: f32,
+    piece: Piece,
+    shadow_pass: bool,
+) {
     let white = piece.color == Color::White;
-    let fill = if white {
-        Color32::from_rgb(248, 244, 232)
+    let (fill, edge) = if shadow_pass {
+        let shade = Color32::from_black_alpha(80);
+        (shade, shade)
+    } else if white {
+        (Color32::from_rgb(255, 252, 242), Color32::from_rgb(12, 12, 14))
     } else {
-        Color32::from_rgb(34, 37, 43)
+        (Color32::from_rgb(22, 23, 28), Color32::from_rgb(250, 244, 228))
     };
-    let edge = if white {
-        Color32::from_rgb(36, 38, 42)
-    } else {
-        Color32::from_rgb(232, 226, 210)
-    };
-    let stroke = Stroke::new((size * 0.045).max(1.2), edge);
+    let stroke = Stroke::new((size * 0.065).max(1.8), edge);
     let unit = size * 0.48;
     let point = |x: f32, y: f32| center + Vec2::new(x * unit, y * unit);
-    let shadow: Vec<Pos2> = (0..16)
-        .map(|step| {
-            let angle = step as f32 * std::f32::consts::TAU / 16.0;
-            center
-                + Vec2::new(unit * 0.78, unit * 0.72)
-                + Vec2::new(angle.cos() * unit * 0.55, angle.sin() * unit * 0.14)
-        })
-        .collect();
-    painter.add(Shape::convex_polygon(
-        shadow,
-        Color32::from_black_alpha(45),
-        Stroke::NONE,
-    ));
     let base = |painter: &egui::Painter| {
         painter.add(Shape::convex_polygon(
             vec![
