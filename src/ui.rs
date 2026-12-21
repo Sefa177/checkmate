@@ -118,6 +118,7 @@ pub struct CheckmateApp {
     duel_paused: bool,
     next_duel_move: Option<Instant>,
     thinking: bool,
+    board_drag: bool,
     flip_board: bool,
     error: String,
     message: String,
@@ -161,6 +162,7 @@ impl CheckmateApp {
             duel_paused: false,
             next_duel_move: None,
             thinking: false,
+            board_drag: false,
             flip_board: false,
             error: String::new(),
             message: String::new(),
@@ -216,6 +218,7 @@ impl CheckmateApp {
         self.mode = mode;
         self.game = Game::default();
         self.selected = None;
+        self.board_drag = false;
         self.promotion = None;
         self.evaluation = None;
         self.analysis_results.clear();
@@ -233,6 +236,7 @@ impl CheckmateApp {
         self.invalidate_work();
         self.game = Game::default();
         self.selected = None;
+        self.board_drag = false;
         self.promotion = None;
         self.evaluation = None;
         self.analysis_results.clear();
@@ -390,6 +394,7 @@ impl CheckmateApp {
             return;
         }
         self.selected = None;
+        self.board_drag = false;
         self.promotion = None;
         self.evaluation = None;
         self.set_message("");
@@ -430,6 +435,7 @@ impl CheckmateApp {
         self.invalidate_work();
         self.game.resigned_by = Some(self.human_color);
         self.selected = None;
+        self.board_drag = false;
         self.promotion = None;
         self.set_message("Resigned");
     }
@@ -743,6 +749,7 @@ impl CheckmateApp {
                 .changed();
         });
         if color_changed {
+            self.flip_board = self.human_color == Color::Black;
             self.new_game();
         }
         strength_picker(
@@ -917,7 +924,7 @@ impl CheckmateApp {
             .max_height(if analysis_mode { 230.0 } else { 360.0 })
             .show(ui, |ui| {
                 for row in 0..(self.game.moves.len() + offset).div_ceil(2) {
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
                         ui.label(format!("{}.", move_number + row as u32));
                         for side in 0..2 {
                             let index = row * 2 + side;
@@ -956,14 +963,24 @@ impl CheckmateApp {
 
     fn draw_board(&mut self, ui: &mut Ui, ctx: &Context) {
         let available = ui.available_size();
-        let square = ((available.x - 56.0).min(available.y - 72.0) / 8.0).max(16.0);
+        let bar_width = 18.0;
+        let gap = 12.0;
+        let square = ((available.x - bar_width - gap - 16.0).min(available.y - 28.0) / 8.0)
+            .floor()
+            .max(16.0);
         let size = square * 8.0;
         ui.label(self.position_status());
-        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(22.0, size), Sense::hover());
-        let (board_rect, response) =
-            ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
+        let (outer, response) = ui.allocate_exact_size(
+            Vec2::new(bar_width + gap + size, size),
+            Sense::click_and_drag(),
+        );
+        let bar_rect = Rect::from_min_size(outer.min, Vec2::new(bar_width, size));
+        let board_rect = Rect::from_min_size(
+            Pos2::new(outer.min.x + bar_width + gap, outer.min.y),
+            Vec2::splat(size),
+        );
         let evaluation = self.current_eval().cloned();
-        self.draw_eval_bar(ui, bar_rect, &evaluation);
+        self.draw_eval_bar(ui, bar_rect, &evaluation, !self.flip_board);
         let flip = self.flip_board;
         let cell = |square: Square| {
             let (file, rank) = (u32::from(square) % 8, u32::from(square) / 8);
@@ -979,6 +996,9 @@ impl CheckmateApp {
             }
             let file = ((point.x - board_rect.min.x) / square) as u32;
             let rank = ((point.y - board_rect.min.y) / square) as u32;
+            if file > 7 || rank > 7 {
+                return None;
+            }
             let (file, rank) = if flip {
                 (7 - file, rank)
             } else {
@@ -995,21 +1015,24 @@ impl CheckmateApp {
         let pointer_square = response.interact_pointer_pos().and_then(square_at);
         if can_move {
             if response.drag_started() {
+                self.board_drag = false;
                 if let Some(square) = pointer_square {
                     if board.color_at(square) == Some(self.game.current().turn()) {
                         self.selected = Some(square);
+                        self.board_drag = true;
                     }
                 }
-            }
-            if response.drag_stopped() {
-                if let (Some(from), Some(to)) = (self.selected, pointer_square) {
-                    if from != to {
-                        self.try_move(from, to);
+            } else if response.drag_stopped() {
+                if self.board_drag {
+                    if let (Some(from), Some(to)) = (self.selected, pointer_square) {
+                        if from != to {
+                            self.try_move(from, to);
+                        }
                     }
+                    self.selected = None;
                 }
-                self.selected = None;
-            }
-            if response.clicked() {
+                self.board_drag = false;
+            } else if response.clicked() {
                 if let Some(square) = pointer_square {
                     if let Some(from) = self.selected {
                         if self.game.legal_destinations(from).contains(&square) {
@@ -1057,7 +1080,7 @@ impl CheckmateApp {
             let rect = Rect::from_min_size(min, Vec2::splat(square));
             let light_square = (file + rank) % 2 == 1;
             painter.rect_filled(
-                rect,
+                rect.expand(0.5),
                 0.0,
                 if light_square {
                     SQUARE_LIGHT
@@ -1069,48 +1092,50 @@ impl CheckmateApp {
                 painter.rect_filled(
                     rect,
                     0.0,
-                    Color32::from_rgba_unmultiplied(255, 242, 120, 155),
+                    Color32::from_rgba_unmultiplied(255, 236, 90, 110),
                 );
             }
             if self.selected == Some(square_pos) {
                 painter.rect_filled(
                     rect,
                     0.0,
-                    Color32::from_rgba_unmultiplied(255, 245, 100, 145),
+                    Color32::from_rgba_unmultiplied(255, 220, 70, 120),
                 );
             }
             if king_in_check == Some(square_pos) {
-                painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(235, 35, 35, 145));
+                painter.rect_stroke(
+                    rect.shrink(square * 0.07),
+                    square * 0.06,
+                    Stroke::new((square * 0.07).max(2.0), Color32::from_rgb(214, 48, 48)),
+                );
             }
+            let coord_size = (square * 0.2).clamp(11.0, 16.0);
+            let coord_color = if light_square {
+                SQUARE_DARK
+            } else {
+                SQUARE_LIGHT
+            };
             if row == 7 {
                 painter.text(
-                    rect.right_bottom() - Vec2::splat(3.0),
+                    rect.right_bottom() - Vec2::splat(4.0),
                     Align2::RIGHT_BOTTOM,
                     (b'a' + file as u8) as char,
-                    FontId::proportional(11.0),
-                    if light_square {
-                        SQUARE_DARK
-                    } else {
-                        SQUARE_LIGHT
-                    },
+                    FontId::proportional(coord_size),
+                    coord_color,
                 );
             }
             if column == 0 {
                 painter.text(
-                    rect.left_top() + Vec2::splat(3.0),
+                    rect.left_top() + Vec2::splat(4.0),
                     Align2::LEFT_TOP,
                     rank + 1,
-                    FontId::proportional(11.0),
-                    if light_square {
-                        SQUARE_DARK
-                    } else {
-                        SQUARE_LIGHT
-                    },
+                    FontId::proportional(coord_size),
+                    coord_color,
                 );
             }
             if let Some(piece) = board.piece_at(square_pos) {
-                if !(response.dragged() && self.selected == Some(square_pos)) {
-                    draw_piece(&painter, rect.center(), square * 0.76, piece);
+                if !(self.board_drag && response.dragged() && self.selected == Some(square_pos)) {
+                    draw_piece(&painter, rect.center(), square * 0.78, piece);
                 }
             }
         }
@@ -1121,23 +1146,12 @@ impl CheckmateApp {
                     painter.circle_stroke(
                         center,
                         square / 2.0 - 4.0,
-                        Stroke::new(5.0_f32, Color32::from_black_alpha(85)),
+                        Stroke::new(4.0_f32, Color32::from_black_alpha(90)),
                     );
                 } else {
-                    painter.circle_filled(center, square / 7.0, Color32::from_black_alpha(85));
+                    painter.circle_filled(center, square * 0.14, Color32::from_black_alpha(80));
                 }
             }
-        }
-        if let Some((from, to)) = last_squares {
-            let from = square_center(board_rect, square, cell, from);
-            let to = square_center(board_rect, square, cell, to);
-            painter.add(Shape::line_segment(
-                [from, to],
-                Stroke::new(
-                    square / 12.0,
-                    Color32::from_rgba_unmultiplied(235, 175, 45, 125),
-                ),
-            ));
         }
         if let Some(uci) = evaluation
             .as_ref()
@@ -1150,19 +1164,23 @@ impl CheckmateApp {
                     {
                         let start = square_center(board_rect, square, cell, from);
                         let end = square_center(board_rect, square, cell, to);
+                        let delta = end - start;
+                        let length = delta.length().max(1.0);
+                        let inset = square * 0.28;
+                        let direction = delta / length;
                         painter.arrow(
-                            start,
-                            end - start,
+                            start + direction * inset,
+                            delta - direction * (inset * 2.0),
                             Stroke::new(
-                                square / 11.0,
-                                Color32::from_rgba_unmultiplied(50, 180, 75, 190),
+                                (square * 0.09).max(3.0),
+                                Color32::from_rgba_unmultiplied(46, 160, 72, 200),
                             ),
                         );
                     }
                 }
             }
         }
-        if response.dragged() {
+        if self.board_drag && response.dragged() {
             if let (Some(from), Some(pointer)) = (self.selected, ctx.pointer_latest_pos()) {
                 if let Some(piece) = board.piece_at(from) {
                     draw_piece(
@@ -1171,7 +1189,7 @@ impl CheckmateApp {
                             egui::Id::new("drag-piece"),
                         )),
                         pointer,
-                        square * 0.76,
+                        square * 0.78,
                         piece,
                     );
                 }
@@ -1179,73 +1197,77 @@ impl CheckmateApp {
         }
     }
 
-    fn draw_eval_bar(&self, ui: &Ui, rect: Rect, evaluation: &Option<EngineAnalysis>) {
+    fn draw_eval_bar(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        evaluation: &Option<EngineAnalysis>,
+        white_at_bottom: bool,
+    ) {
         let painter = ui.painter();
-        painter.rect_filled(rect, 2.0, Color32::from_gray(55));
+        painter.rect_filled(rect, 3.0, Color32::from_rgb(32, 34, 38));
         let percent = evaluation
             .as_ref()
-            .map_or(50.0, |result| win_pct(result.cp as f64) as f32);
+            .map_or(50.0, |result| win_pct(result.cp as f64) as f32)
+            .clamp(2.0, 98.0);
         let white_height = rect.height() * percent / 100.0;
-        painter.rect_filled(
+        let white_rect = if white_at_bottom {
             Rect::from_min_size(
                 Pos2::new(rect.min.x, rect.max.y - white_height),
                 Vec2::new(rect.width(), white_height),
-            ),
-            2.0,
-            Color32::from_gray(235),
-        );
-        if let Some(result) = evaluation {
-            let value = result.mate.map_or_else(
-                || format!("{:+.1}", result.cp as f32 / 100.0),
-                |mate| format!("M{mate}"),
-            );
-            painter.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                value,
-                FontId::proportional(10.0),
-                if percent > 50.0 {
-                    Color32::DARK_GRAY
-                } else {
-                    Color32::LIGHT_GRAY
-                },
-            );
-        }
+            )
+        } else {
+            Rect::from_min_size(rect.min, Vec2::new(rect.width(), white_height))
+        };
+        painter.rect_filled(white_rect, 3.0, Color32::from_rgb(236, 232, 220));
     }
 
     fn position_status(&self) -> String {
-        if let Some(result) = self.game.result() {
-            return match result {
-                "1-0" => "White wins".into(),
-                "0-1" => "Black wins".into(),
-                _ => "Draw".into(),
-            };
-        }
-        if !self.engine_ready {
-            return if self.engine_loading {
-                "Starting Stockfish…".into()
-            } else {
-                "Stockfish unavailable".into()
-            };
-        }
-        match self.mode {
-            Mode::Play if self.thinking => "Stockfish is thinking…".into(),
-            Mode::Play => {
-                if self.game.current().turn() == self.human_color {
-                    "Your move".into()
-                } else {
-                    "Stockfish to move".into()
-                }
+        let base = if let Some(result) = self.game.result() {
+            match result {
+                "1-0" => "White wins".to_owned(),
+                "0-1" => "Black wins".to_owned(),
+                _ => "Draw".to_owned(),
             }
-            Mode::Duel if self.duel_paused => "Game paused".into(),
-            Mode::Duel if self.thinking => "Stockfish is thinking…".into(),
-            Mode::Duel if self.duel_running => "Stockfish vs Stockfish".into(),
-            Mode::Duel => "Press Start to begin".into(),
-            Mode::Analysis => format!(
-                "PGN analysis · move {}/{}",
-                self.analysis_ply,
-                self.game.moves.len()
-            ),
+        } else if !self.engine_ready {
+            if self.engine_loading {
+                "Starting Stockfish…".to_owned()
+            } else {
+                "Stockfish unavailable".to_owned()
+            }
+        } else {
+            match self.mode {
+                Mode::Play if self.thinking => "Stockfish is thinking…".to_owned(),
+                Mode::Play => {
+                    if self.game.current().turn() == self.human_color {
+                        "Your move".to_owned()
+                    } else {
+                        "Stockfish to move".to_owned()
+                    }
+                }
+                Mode::Duel if self.duel_paused => "Game paused".to_owned(),
+                Mode::Duel if self.thinking => "Stockfish is thinking…".to_owned(),
+                Mode::Duel if self.duel_running => "Stockfish vs Stockfish".to_owned(),
+                Mode::Duel => "Press Start to begin".to_owned(),
+                Mode::Analysis => format!(
+                    "PGN analysis · move {}/{}",
+                    self.analysis_ply,
+                    self.game.moves.len()
+                ),
+            }
+        };
+        if self.game.result().is_some() {
+            return base;
+        }
+        match self.current_eval() {
+            Some(result) => {
+                let value = result.mate.map_or_else(
+                    || format!("{:+.1}", result.cp as f32 / 100.0),
+                    |mate| format!("M{mate}"),
+                );
+                format!("{base}   {value}")
+            }
+            None => base,
         }
     }
 
@@ -1260,9 +1282,14 @@ impl CheckmateApp {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    for role in [Role::Queen, Role::Rook, Role::Bishop, Role::Knight] {
+                    for (role, name) in [
+                        (Role::Queen, "Queen"),
+                        (Role::Rook, "Rook"),
+                        (Role::Bishop, "Bishop"),
+                        (Role::Knight, "Knight"),
+                    ] {
                         if ui
-                            .button(RichText::new(piece_glyph(role)).size(36.0))
+                            .add(egui::Button::new(name).min_size(Vec2::new(72.0, 36.0)))
                             .clicked()
                         {
                             selected = Some(role);
@@ -1398,36 +1425,156 @@ fn label(class: usize) -> (usize, &'static str, &'static str, Color32) {
 }
 
 fn draw_piece(painter: &egui::Painter, center: Pos2, size: f32, piece: Piece) {
-    let glyph = piece_glyph(piece.role);
-    let (fill, outline) = if piece.color == Color::White {
-        (Color32::WHITE, Color32::BLACK)
+    let white = piece.color == Color::White;
+    let fill = if white {
+        Color32::from_rgb(248, 244, 232)
     } else {
-        (Color32::from_gray(40), Color32::from_gray(225))
+        Color32::from_rgb(34, 37, 43)
     };
-    painter.text(
-        center,
-        Align2::CENTER_CENTER,
-        glyph,
-        FontId::proportional(size),
-        outline,
-    );
-    painter.text(
-        center,
-        Align2::CENTER_CENTER,
-        glyph,
-        FontId::proportional(size * 0.93),
-        fill,
-    );
-}
-
-fn piece_glyph(role: Role) -> char {
-    match role {
-        Role::King => '♚',
-        Role::Queen => '♛',
-        Role::Rook => '♜',
-        Role::Bishop => '♝',
-        Role::Knight => '♞',
-        Role::Pawn => '♟',
+    let edge = if white {
+        Color32::from_rgb(36, 38, 42)
+    } else {
+        Color32::from_rgb(232, 226, 210)
+    };
+    let stroke = Stroke::new((size * 0.045).max(1.2), edge);
+    let unit = size * 0.48;
+    let point = |x: f32, y: f32| center + Vec2::new(x * unit, y * unit);
+    let shadow: Vec<Pos2> = (0..16)
+        .map(|step| {
+            let angle = step as f32 * std::f32::consts::TAU / 16.0;
+            center
+                + Vec2::new(unit * 0.78, unit * 0.72)
+                + Vec2::new(angle.cos() * unit * 0.55, angle.sin() * unit * 0.14)
+        })
+        .collect();
+    painter.add(Shape::convex_polygon(
+        shadow,
+        Color32::from_black_alpha(45),
+        Stroke::NONE,
+    ));
+    let base = |painter: &egui::Painter| {
+        painter.add(Shape::convex_polygon(
+            vec![
+                point(-0.58, 0.52),
+                point(0.58, 0.52),
+                point(0.72, 0.72),
+                point(-0.72, 0.72),
+            ],
+            fill,
+            stroke,
+        ));
+    };
+    match piece.role {
+        Role::Pawn => {
+            base(painter);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    point(-0.22, 0.5),
+                    point(0.22, 0.5),
+                    point(0.12, 0.02),
+                    point(-0.12, 0.02),
+                ],
+                fill,
+                stroke,
+            ));
+            painter.circle_filled(point(0.0, -0.22), unit * 0.28, fill);
+            painter.circle_stroke(point(0.0, -0.22), unit * 0.28, stroke);
+        }
+        Role::Rook => {
+            base(painter);
+            painter.rect(
+                Rect::from_min_max(point(-0.42, -0.08), point(0.42, 0.5)),
+                1.0,
+                fill,
+                stroke,
+            );
+            for x in [-0.42_f32, -0.14, 0.14] {
+                painter.rect(
+                    Rect::from_min_max(point(x, -0.42), point(x + 0.28, -0.06)),
+                    0.0,
+                    fill,
+                    stroke,
+                );
+            }
+        }
+        Role::Knight => {
+            let facing = if white { 1.0 } else { -1.0 };
+            let horse = |x: f32, y: f32| point(x * facing, y);
+            base(painter);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    horse(-0.4, 0.5),
+                    horse(0.28, 0.5),
+                    horse(0.12, 0.16),
+                    horse(0.46, -0.02),
+                    horse(0.2, -0.16),
+                    horse(0.5, -0.34),
+                    horse(0.16, -0.2),
+                    horse(0.08, -0.55),
+                    horse(-0.1, -0.18),
+                    horse(-0.34, -0.36),
+                    horse(-0.16, 0.08),
+                    horse(-0.42, 0.24),
+                ],
+                fill,
+                stroke,
+            ));
+            painter.circle_filled(horse(0.18, -0.08), unit * 0.055, edge);
+        }
+        Role::Bishop => {
+            base(painter);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    point(-0.32, 0.5),
+                    point(0.32, 0.5),
+                    point(0.14, -0.12),
+                    point(0.0, -0.5),
+                    point(-0.14, -0.12),
+                ],
+                fill,
+                stroke,
+            ));
+            painter.line_segment([point(0.0, -0.34), point(0.0, 0.02)], stroke);
+            painter.circle_filled(point(0.0, -0.58), unit * 0.12, fill);
+            painter.circle_stroke(point(0.0, -0.58), unit * 0.12, stroke);
+        }
+        Role::Queen => {
+            base(painter);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    point(-0.38, 0.5),
+                    point(0.38, 0.5),
+                    point(0.26, -0.02),
+                    point(-0.26, -0.02),
+                ],
+                fill,
+                stroke,
+            ));
+            for x in [-0.34_f32, 0.0, 0.34] {
+                painter.circle_filled(point(x, -0.28), unit * 0.13, fill);
+                painter.circle_stroke(point(x, -0.28), unit * 0.13, stroke);
+            }
+            for x in [-0.18_f32, 0.18] {
+                painter.circle_filled(point(x, -0.1), unit * 0.07, fill);
+                painter.circle_stroke(point(x, -0.1), unit * 0.07, stroke);
+            }
+        }
+        Role::King => {
+            base(painter);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    point(-0.36, 0.5),
+                    point(0.36, 0.5),
+                    point(0.22, -0.02),
+                    point(-0.22, -0.02),
+                ],
+                fill,
+                stroke,
+            ));
+            let cross = Stroke::new((size * 0.075).max(2.0), edge);
+            painter.line_segment([point(0.0, -0.62), point(0.0, -0.16)], cross);
+            painter.line_segment([point(-0.16, -0.48), point(0.16, -0.48)], cross);
+        }
     }
 }
 
