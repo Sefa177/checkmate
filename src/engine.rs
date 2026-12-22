@@ -24,8 +24,24 @@ pub enum SearchSpeed {
 impl SearchSpeed {
     pub fn analysis_depth(self) -> u32 {
         match self {
-            Self::Quick => 12,
+            #[cfg(target_os = "android")]
+            Self::Deep => 20,
+            #[cfg(not(target_os = "android"))]
             Self::Deep => 22,
+            Self::Quick => 12,
+        }
+    }
+
+    fn analysis_time_ms(self) -> u64 {
+        match self {
+            #[cfg(target_os = "android")]
+            Self::Quick => 1_500,
+            #[cfg(not(target_os = "android"))]
+            Self::Quick => 2_000,
+            #[cfg(target_os = "android")]
+            Self::Deep => 4_000,
+            #[cfg(not(target_os = "android"))]
+            Self::Deep => 8_000,
         }
     }
 
@@ -161,6 +177,9 @@ struct UciEngine {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    last_limit_strength: Option<bool>,
+    last_elo: Option<i32>,
+    last_multipv: Option<u32>,
 }
 
 impl UciEngine {
@@ -190,7 +209,44 @@ impl UciEngine {
             child,
             input,
             output: BufReader::new(output),
+            last_limit_strength: None,
+            last_elo: None,
+            last_multipv: None,
         })
+    }
+
+    fn sync_options(
+        &mut self,
+        limit_strength: bool,
+        elo: Option<i32>,
+        multipv: u32,
+    ) -> Result<(), String> {
+        let mut changed = false;
+        if self.last_limit_strength != Some(limit_strength) {
+            self.send(&format!(
+                "setoption name UCI_LimitStrength value {}",
+                if limit_strength { "true" } else { "false" }
+            ))?;
+            self.last_limit_strength = Some(limit_strength);
+            changed = true;
+        }
+        if let Some(elo) = elo {
+            if self.last_elo != Some(elo) {
+                self.send(&format!("setoption name UCI_Elo value {elo}"))?;
+                self.last_elo = Some(elo);
+                changed = true;
+            }
+        }
+        if self.last_multipv != Some(multipv) {
+            self.send(&format!("setoption name MultiPV value {multipv}"))?;
+            self.last_multipv = Some(multipv);
+            changed = true;
+        }
+        if changed {
+            self.send("isready")?;
+            self.wait_for("readyok", |_| {})?;
+        }
+        Ok(())
     }
 
     fn send(&mut self, command: &str) -> Result<(), String> {
@@ -286,10 +342,13 @@ impl UciEngine {
             });
         }
 
-        self.send("setoption name UCI_LimitStrength value false")?;
-        self.send(&format!("setoption name MultiPV value {multipv}"))?;
+        self.sync_options(false, None, multipv)?;
         self.send(&format!("position fen {fen}"))?;
-        self.send(&format!("go depth {}", speed.analysis_depth()))?;
+        self.send(&format!(
+            "go depth {} movetime {}",
+            speed.analysis_depth(),
+            speed.analysis_time_ms()
+        ))?;
 
         let white_sign = if position.turn() == Color::White {
             1
@@ -297,15 +356,14 @@ impl UciEngine {
             -1
         };
         let mut scores = [None; 2];
+        let mut fallback_scores = [None; 2];
         let mut best = None;
         self.wait_for("bestmove", |line| {
             let words: Vec<_> = line.split_whitespace().collect();
-            if words.first() != Some(&"info")
-                || words.contains(&"lowerbound")
-                || words.contains(&"upperbound")
-            {
+            if words.first() != Some(&"info") {
                 return;
             }
+            let is_bound = words.contains(&"lowerbound") || words.contains(&"upperbound");
             let index = words
                 .windows(2)
                 .find(|pair| pair[0] == "multipv")
@@ -334,6 +392,10 @@ impl UciEngine {
             } else {
                 (white_sign * raw, None)
             };
+            if is_bound {
+                fallback_scores[index] = Some((cp, mate));
+                return;
+            }
             scores[index] = Some((cp, mate));
             if index == 0 {
                 best = words
@@ -343,24 +405,19 @@ impl UciEngine {
                     .map(|move_| (*move_).to_owned());
             }
         })?;
-        let (cp, mate) = scores[0].ok_or_else(|| "Stockfish returned no evaluation".to_owned())?;
+        let (cp, mate) = scores[0]
+            .or(fallback_scores[0])
+            .ok_or_else(|| "Stockfish returned no evaluation".to_owned())?;
         Ok(EngineAnalysis {
             cp,
             mate,
             best,
-            second_cp: scores[1].map(|(cp, _)| cp),
+            second_cp: scores[1].or(fallback_scores[1]).map(|(cp, _)| cp),
         })
     }
 
     fn play(&mut self, fen: &str, elo: Option<i32>, speed: SearchSpeed) -> Result<String, String> {
-        self.send(&format!(
-            "setoption name UCI_LimitStrength value {}",
-            if elo.is_some() { "true" } else { "false" }
-        ))?;
-        if let Some(elo) = elo {
-            self.send(&format!("setoption name UCI_Elo value {elo}"))?;
-        }
-        self.send("setoption name MultiPV value 1")?;
+        self.sync_options(elo.is_some(), elo, 1)?;
         self.send(&format!("position fen {fen}"))?;
         self.send(&format!("go movetime {}", speed.move_time_ms()))?;
 

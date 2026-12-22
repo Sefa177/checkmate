@@ -391,6 +391,36 @@ impl CheckmateApp {
         self.load_pgn_contents(&self.pgn_text.clone());
     }
 
+    fn load_immortal_game(&mut self) {
+        match pgn::parse(include_str!("../data/immortal.pgn")) {
+            Ok(game) => {
+                self.invalidate_work();
+                self.mode = Mode::Analysis;
+                self.game = game;
+                self.selected = None;
+                self.promotion = None;
+                self.analysis_ply = 0;
+                self.evaluation = None;
+                self.pgn_dialog = false;
+                self.cached_opening = analysis::opening_for_game(&self.game.positions);
+                let precomputed = parse_immortal_eval();
+                if precomputed.len() == self.game.positions.len()
+                    && precomputed.iter().all(Option::is_some)
+                {
+                    self.analysis_results = precomputed;
+                    self.classifications = vec![None; self.game.moves.len()];
+                    self.analysis_running = false;
+                    self.analysis_pending = false;
+                    self.classify_ready_moves(1);
+                    self.set_message("Analysis complete (precomputed)");
+                } else {
+                    self.start_analysis();
+                }
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
     fn load_pgn_contents(&mut self, contents: &str) {
         match pgn::parse(contents) {
             Ok(game) => {
@@ -640,38 +670,37 @@ impl CheckmateApp {
     }
 
     fn classify_ready_moves(&mut self, index: usize) {
-        let Some(move_index) = index.checked_sub(1) else {
+        let Some(start) = index.checked_sub(1) else {
             return;
         };
-        let (Some(before), Some(after)) = (
-            self.analysis_results[move_index].as_ref(),
-            self.analysis_results[index].as_ref(),
-        ) else {
-            return;
-        };
-        let previous_class = move_index
-            .checked_sub(1)
-            .and_then(|previous| self.classifications[previous])
-            .map(|classification| classification.class);
-        let classified = classify_move(
-            &self.game.positions[move_index],
-            &self.game.moves[move_index],
-            &self.game.positions[index],
-            move_index
+        for move_index in start..self.game.moves.len() {
+            let (Some(before), Some(after)) = (
+                self.analysis_results[move_index].as_ref(),
+                self.analysis_results[move_index + 1].as_ref(),
+            ) else {
+                break;
+            };
+            let previous_class = move_index
                 .checked_sub(1)
-                .map(|previous| &self.game.moves[previous]),
-            MoveScore {
-                before_cp: before.cp,
-                after_cp: after.cp,
-                second_best_cp: before.second_cp,
-                opponent_second_best_cp: after.second_cp,
-                best_uci: before.best.as_deref(),
-                previous_class,
-            },
-        );
-        self.classifications[move_index] = Some(classified);
-        if move_index + 1 < self.game.moves.len() {
-            self.classify_ready_moves(move_index + 1);
+                .and_then(|previous| self.classifications[previous])
+                .map(|classification| classification.class);
+            let classified = classify_move(
+                &self.game.positions[move_index],
+                &self.game.moves[move_index],
+                &self.game.positions[move_index + 1],
+                move_index
+                    .checked_sub(1)
+                    .map(|previous| &self.game.moves[previous]),
+                MoveScore {
+                    before_cp: before.cp,
+                    after_cp: after.cp,
+                    second_best_cp: before.second_cp,
+                    opponent_second_best_cp: after.second_cp,
+                    best_uci: before.best.as_deref(),
+                    previous_class,
+                },
+            );
+            self.classifications[move_index] = Some(classified);
         }
     }
 
@@ -941,7 +970,7 @@ impl CheckmateApp {
                 self.pgn_dialog = true;
             }
             if ui.button("Sefa's Immortal Game").clicked() {
-                self.load_pgn_contents(include_str!("../data/immortal.pgn"));
+                self.load_immortal_game();
             }
         });
         if self.analysis_running {
@@ -1544,6 +1573,9 @@ impl eframe::App for CheckmateApp {
         if let Some(at) = self.next_duel_move {
             ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
         }
+        if self.analysis_running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
 
         let screen = ctx.screen_rect();
         let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
@@ -1761,4 +1793,44 @@ fn square_center(
 ) -> Pos2 {
     let (column, row) = cell(square);
     board.min + Vec2::new((column as f32 + 0.5) * size, (row as f32 + 0.5) * size)
+}
+
+fn parse_immortal_eval() -> Vec<Option<EngineAnalysis>> {
+    include_str!("../data/immortal.eval")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let mut parts = line.split_whitespace();
+            let cp = parts.next()?.parse().ok()?;
+            let mate = parts
+                .next()
+                .and_then(|s| (s != "-").then(|| s.parse().ok()).flatten());
+            let best = parts.next().and_then(|s| (s != "-").then(|| s.to_owned()));
+            let second_cp = parts
+                .next()
+                .and_then(|s| (s != "-").then(|| s.parse().ok()).flatten());
+            Some(EngineAnalysis {
+                cp,
+                mate,
+                best,
+                second_cp,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_immortal_eval_matches_pgn_positions() {
+        let game = pgn::parse(include_str!("../data/immortal.pgn")).unwrap();
+        let evals = parse_immortal_eval();
+        assert_eq!(evals.len(), game.positions.len());
+        assert!(evals.iter().all(Option::is_some));
+        assert_eq!(evals[0].as_ref().unwrap().cp, 24);
+        assert_eq!(evals[0].as_ref().unwrap().best.as_deref(), Some("d2d4"));
+        assert_eq!(evals[91].as_ref().unwrap().mate, Some(0));
+    }
 }
