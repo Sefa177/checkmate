@@ -247,6 +247,7 @@ impl CheckmateApp {
         self.analysis_ply = 0;
         self.analysis_running = false;
         self.analysis_pending = false;
+        self.cached_opening = None;
         self.duel_running = false;
         self.duel_paused = false;
         self.set_message("");
@@ -268,6 +269,7 @@ impl CheckmateApp {
         self.analysis_ply = 0;
         self.analysis_running = false;
         self.analysis_pending = false;
+        self.cached_opening = None;
         self.duel_running = false;
         self.duel_paused = false;
         self.refresh_position();
@@ -325,16 +327,17 @@ impl CheckmateApp {
             self.analysis_running = false;
             self.analysis_results.clear();
             self.classifications.clear();
+            self.cached_opening = None;
             self.refresh_position();
             return;
         }
+        self.cached_opening = analysis::opening_for_game(&self.game.positions);
         if !self.engine_ready {
             self.analysis_pending = true;
             self.set_message("PGN loaded. Waiting for Stockfish…");
             return;
         }
         self.invalidate_work();
-        self.cached_opening = analysis::opening_for_game(&self.game.positions);
         self.analysis_results = vec![None; self.game.positions.len()];
         self.classifications = vec![None; self.game.moves.len()];
         self.analysis_running = true;
@@ -358,6 +361,7 @@ impl CheckmateApp {
                 self.analysis_ply = 0;
                 self.analysis_running = false;
                 self.analysis_pending = false;
+                self.cached_opening = None;
                 self.evaluation = None;
                 self.fen_dialog = false;
                 self.refresh_position();

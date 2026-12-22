@@ -64,8 +64,8 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     cp_clamp: 1000.0,
     mate_floor_cp: 9_000.0,
     brilliant_material_loss: 2,
-    brilliant_before_max: 90.0,
-    brilliant_after_min: 40.0,
+    brilliant_before_max: 97.6,
+    brilliant_after_min: 45.0,
     great_second_best_gap: 16.8,
     great_rescue_before_max: 45.0,
     great_rescue_after_min: 50.0,
@@ -75,9 +75,9 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     miss_before_min: 55.0,
     miss_after_max: 50.0,
     accuracy_scale: 103.1668,
-    accuracy_exponent: 0.04354,
-    accuracy_offset: 3.1669,
-    accuracy_bonus: 1.0,
+    accuracy_exponent: 0.055,
+    accuracy_offset: 3.1668,
+    accuracy_bonus: 0.0,
     harmonic_floor: 0.01,
     volatility_window_divisor: 10,
     volatility_window_min: 2,
@@ -228,7 +228,8 @@ pub fn game_accuracy(
     (count > 0).then(|| 0.5 * (weighted / weights + count as f64 / inverse))
 }
 
-/// Rough rating guess from one game's accuracy: linear between hand-picked anchors, not calibrated.
+/// Estimated game rating from accuracy, interpolated across Chess.com Game Review-style anchors.
+/// Note: real Chess.com Game Rating also accounts for both players' ratings and game length.
 pub fn estimated_rating(accuracy: f64) -> i32 {
     const ANCHORS: [(f64, f64); 7] = [
         (50.0, 400.0),
@@ -239,6 +240,9 @@ pub fn estimated_rating(accuracy: f64) -> i32 {
         (95.0, 2700.0),
         (100.0, 3000.0),
     ];
+    if !accuracy.is_finite() {
+        return ANCHORS[0].1 as i32;
+    }
     let accuracy = accuracy.clamp(50.0, 100.0);
     let i = ANCHORS
         .iter()
@@ -397,15 +401,17 @@ fn standing_grab(position: &Chess) -> i32 {
         .map_or(0, |flipped| best_grab(&flipped))
 }
 
-/// A real piece sacrifice: the move newly offers the opponent a knight/bishop/rook/queen worth at
+/// A real piece sacrifice: the move offers the opponent a knight/bishop/rook/queen worth at
 /// least `brilliant_material_loss` points net of what the move itself captured and of what the
-/// opponent could already take. Pawn grabs, recaptures, check escapes, promotions and king moves never count.
+/// opponent could already take. Leaving another piece en prise while giving check or moving an
+/// attacked piece (e.g. Traxler `8... Nf6` leaving the h8 rook hanging) also counts. Pawn grabs,
+/// recaptures, check escapes, promotions and king moves never count.
 pub fn is_material_sacrifice(
     position: &Chess,
     movement: &Move,
     previous_move: Option<&Move>,
 ) -> bool {
-    let Some((_, target, promotion)) = normal_move(movement) else {
+    let Some((from, target, promotion)) = normal_move(movement) else {
         return false;
     };
     if movement.role() == Role::King
@@ -421,8 +427,13 @@ pub fn is_material_sacrifice(
         return false;
     };
     let offered = best_grab(&next);
-    // a check forces the reply, so threats that stood before the move no longer compete with it
-    let standing = if next.is_check() {
+    // A check forces the reply, and moving an attacked piece while leaving another piece hanging
+    // (counter-sacrifice / ignoring a threat) shouldn't be cancelled out by `standing_grab`.
+    let moved_piece_attacked = !position
+        .board()
+        .attacks_to(from, !position.turn(), position.board().occupied())
+        .is_empty();
+    let standing = if next.is_check() || moved_piece_attacked {
         0
     } else {
         standing_grab(position)
@@ -717,10 +728,12 @@ mod tests {
     #[test]
     fn accuracy_formula_and_lichess_game_score() {
         assert!(
-            (move_accuracy(4.0) - (103.1668 * (-0.04354_f64 * 4.0).exp() - 3.1669 + 1.0)).abs()
-                < 1e-10
+            (move_accuracy(4.0) - (103.1668 * (-0.055_f64 * 4.0).exp() - 3.1668)).abs() < 1e-10
         );
         assert_eq!(move_accuracy(0.0), 100.0);
+        assert!(move_accuracy(2.0) > move_accuracy(5.0));
+        assert!(move_accuracy(5.0) > move_accuracy(10.0));
+        assert!(move_accuracy(10.0) > move_accuracy(20.0));
         assert_eq!(move_accuracy(200.0), 0.0);
         assert_eq!(game_accuracy(&[50.0], &[], true, true), None);
         assert_eq!(
@@ -739,7 +752,10 @@ mod tests {
     #[test]
     fn estimated_rating_interpolates_and_clamps() {
         assert_eq!(estimated_rating(0.0), 400);
+        assert_eq!(estimated_rating(f64::NAN), 400);
+        assert_eq!(estimated_rating(70.0), 1200);
         assert_eq!(estimated_rating(85.0), 2000);
+        assert_eq!(estimated_rating(95.0), 2700);
         assert_eq!(estimated_rating(100.0), 3000);
     }
 
@@ -950,5 +966,156 @@ mod tests {
         assert_eq!(nimzo.1, [100.0, 100.0]);
         assert_eq!(missed.0, [0, 0, 0, 0, 0, 2, 0, 1, 0, 1, 0]);
         assert!(missed.1[0] < 100.0 && missed.1[1] < missed.1[0]);
+    }
+
+    #[test]
+    fn traxler_reference_moves_match_chesscom_review() {
+        // 1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Ng5 Bc5 5. Nxf7 Bxf2+ 6. Kxf2 Nxe4+ 7. Ke3 Qh4 8. Qf3
+        let before_nf6 = position(&[
+            "e4", "e5", "Nf3", "Nc6", "Bc4", "Nf6", "Ng5", "Bc5", "Nxf7", "Bxf2+", "Kxf2",
+            "Nxe4+", "Ke3", "Qh4", "Qf3",
+        ]);
+        let prev_qf3 = San::from_ascii(b"Qf3")
+            .unwrap()
+            .to_move(&position(&[
+                "e4", "e5", "Nf3", "Nc6", "Bc4", "Nf6", "Ng5", "Bc5", "Nxf7", "Bxf2+", "Kxf2",
+                "Nxe4+", "Ke3", "Qh4",
+            ]))
+            .unwrap();
+        let nf6 = San::from_ascii(b"Nf6")
+            .unwrap()
+            .to_move(&before_nf6)
+            .unwrap();
+        let after_nf6 = before_nf6.clone().play(&nf6).unwrap();
+        assert!(is_material_sacrifice(&before_nf6, &nf6, Some(&prev_qf3)));
+        let nf6_class = classify_move(
+            &before_nf6,
+            &nf6,
+            &after_nf6,
+            Some(&prev_qf3),
+            MoveScore {
+                before_cp: -180,
+                after_cp: -180,
+                second_best_cp: Some(200),
+                opponent_second_best_cp: None,
+                best_uci: Some("e4f6"),
+                previous_class: None,
+            },
+        );
+        assert_eq!(nf6_class.class, CLASS_BRILLIANT);
+
+        // ... 9. Nxh8 Qd4+ 10. Ke2 Qxc4+ 11. Qd3 Nd4+
+        let before_nd4 = position(&[
+            "e4", "e5", "Nf3", "Nc6", "Bc4", "Nf6", "Ng5", "Bc5", "Nxf7", "Bxf2+", "Kxf2",
+            "Nxe4+", "Ke3", "Qh4", "Qf3", "Nf6", "Nxh8", "Qd4+", "Ke2", "Qxc4+", "Qd3",
+        ]);
+        let prev_qd3 = San::from_ascii(b"Qd3")
+            .unwrap()
+            .to_move(&position(&[
+                "e4", "e5", "Nf3", "Nc6", "Bc4", "Nf6", "Ng5", "Bc5", "Nxf7", "Bxf2+", "Kxf2",
+                "Nxe4+", "Ke3", "Qh4", "Qf3", "Nf6", "Nxh8", "Qd4+", "Ke2", "Qxc4+",
+            ]))
+            .unwrap();
+        let nd4 = San::from_ascii(b"Nd4+")
+            .unwrap()
+            .to_move(&before_nd4)
+            .unwrap();
+        let after_nd4 = before_nd4.clone().play(&nd4).unwrap();
+        assert!(!is_material_sacrifice(&before_nd4, &nd4, Some(&prev_qd3)));
+        let nd4_class = classify_move(
+            &before_nd4,
+            &nd4,
+            &after_nd4,
+            Some(&prev_qd3),
+            MoveScore {
+                before_cp: -600,
+                after_cp: -600,
+                second_best_cp: Some(-100),
+                opponent_second_best_cp: None,
+                best_uci: Some("c6d4"),
+                previous_class: None,
+            },
+        );
+        assert_eq!(nd4_class.class, CLASS_GREAT);
+
+        // Representative 39... Rf8 blunder leaving the d7 bishop hanging to 40. Rxd7.
+        let before_rf8: Chess = Fen::from_ascii(b"3r3k/3b4/8/8/8/8/8/3R2K1 b - - 0 39")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let rf8 = San::from_ascii(b"Rf8")
+            .unwrap()
+            .to_move(&before_rf8)
+            .unwrap();
+        let after_rf8 = before_rf8.clone().play(&rf8).unwrap();
+        let rf8_class = classify_move(
+            &before_rf8,
+            &rf8,
+            &after_rf8,
+            None,
+            MoveScore {
+                before_cp: 0,
+                after_cp: 450,
+                second_best_cp: None,
+                opponent_second_best_cp: None,
+                best_uci: Some("d7a4"),
+                previous_class: None,
+            },
+        );
+        assert_eq!(rf8_class.class, CLASS_BLUNDER);
+    }
+
+    #[test]
+    fn immortal_game_annotations_match_chesscom_review() {
+        let pgn = include_str!("../data/immortal.pgn");
+        let eval_data = include_str!("../data/immortal.eval");
+        let evals: Vec<(i32, Option<&str>, Option<i32>)> = eval_data
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let mut parts = line.split_whitespace();
+                let cp = parts.next().unwrap().parse().unwrap();
+                let _mate = parts.next();
+                let best = parts.next().filter(|s| *s != "-");
+                let second = parts.next().and_then(|s| s.parse().ok());
+                (cp, best, second)
+            })
+            .collect();
+
+        let game = crate::pgn::parse(pgn).unwrap();
+        let (positions, moves) = (game.positions, game.moves);
+        assert_eq!(evals.len(), positions.len());
+
+        let mut classes = Vec::new();
+        let mut acc = Vec::new();
+        for (i, movement) in moves.iter().enumerate() {
+            let classified = classify_move(
+                &positions[i],
+                movement,
+                &positions[i + 1],
+                i.checked_sub(1).map(|p| &moves[p]),
+                MoveScore {
+                    before_cp: evals[i].0,
+                    after_cp: evals[i + 1].0,
+                    second_best_cp: evals[i].2,
+                    opponent_second_best_cp: evals[i + 1].2,
+                    best_uci: evals[i].1,
+                    previous_class: i.checked_sub(1).map(|p| classes[p]),
+                },
+            );
+            classes.push(classified.class);
+            acc.push(Some(classified.accuracy));
+        }
+        assert_eq!(classes[26], CLASS_INACCURACY); // 14. Rdg1 $6
+        assert_eq!(classes[30], CLASS_GREAT); // 16. h5 $1
+        assert_eq!(classes[40], CLASS_BRILLIANT); // 21. Rxh5 $3
+        assert_eq!(classes[46], CLASS_BRILLIANT); // 24. Ndf5+ $3
+        assert_eq!(classes[58], CLASS_BRILLIANT); // 30. Nxf7 $3
+
+        let wins: Vec<f64> = evals.iter().map(|&(cp, _, _)| win_pct(f64::from(cp))).collect();
+        let white_acc = game_accuracy(&wins, &acc, true, true).unwrap();
+        let black_acc = game_accuracy(&wins, &acc, true, false).unwrap();
+        assert!(white_acc > black_acc);
+        assert!(white_acc > 90.0 && black_acc > 75.0 && black_acc < 90.0);
     }
 }
