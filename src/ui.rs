@@ -191,6 +191,22 @@ impl CheckmateApp {
             #[cfg(target_os = "android")]
             picker_rx,
         };
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "DejaVuSans".to_owned(),
+            egui::FontData::from_static(include_bytes!("../assets/DejaVuSans.ttf")),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "DejaVuSans".to_owned());
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, "DejaVuSans".to_owned());
+        cc.egui_ctx.set_fonts(fonts);
         cc.egui_ctx.set_theme(Theme::Dark);
         if let Err(error) = app.engine.start(None) {
             app.set_error(error);

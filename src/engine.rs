@@ -31,6 +31,9 @@ impl SearchSpeed {
 
     fn move_time_ms(self) -> u64 {
         match self {
+            #[cfg(target_os = "android")]
+            Self::Quick => 150,
+            #[cfg(not(target_os = "android"))]
             Self::Quick => 300,
             Self::Deep => 2_000,
         }
@@ -237,11 +240,19 @@ impl UciEngine {
                     .unwrap_or(FALLBACK_ELO_MAX);
             }
         })?;
-        self.send(&format!(
-            "setoption name Threads value {}",
-            thread::available_parallelism().map_or(1, |count| count.get().min(4))
-        ))?;
-        self.send("setoption name Hash value 128")?;
+        #[cfg(target_os = "android")]
+        {
+            self.send("setoption name Threads value 2")?;
+            self.send("setoption name Hash value 16")?;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            self.send(&format!(
+                "setoption name Threads value {}",
+                thread::available_parallelism().map_or(1, |count| count.get().min(4))
+            ))?;
+            self.send("setoption name Hash value 128")?;
+        }
         self.send("isready")?;
         self.wait_for("readyok", |_| {})?;
         Ok((name, elo_min, elo_max))
