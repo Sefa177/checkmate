@@ -30,6 +30,8 @@ pub struct ReviewConfig {
     pub brilliant_material_loss: i32,
     pub brilliant_before_max: f64,
     pub brilliant_after_min: f64,
+    /// Maximum expected-points loss for a Brilliant sacrifice (0.03 EP = 3 win% points).
+    pub brilliant_max_ep_loss: f64,
     pub great_second_best_gap: f64,
     pub great_rescue_before_max: f64,
     pub great_rescue_after_min: f64,
@@ -66,6 +68,7 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     brilliant_material_loss: 2,
     brilliant_before_max: 97.6,
     brilliant_after_min: 45.0,
+    brilliant_max_ep_loss: 0.03,
     great_second_best_gap: 16.8,
     great_rescue_before_max: 45.0,
     great_rescue_after_min: 50.0,
@@ -103,7 +106,9 @@ const _: () = assert!(
         && REVIEW_CONFIG.brilliant_material_loss > 0
         && REVIEW_CONFIG.brilliant_before_max > REVIEW_CONFIG.brilliant_after_min
         && REVIEW_CONFIG.brilliant_after_min > 0.0
-        && REVIEW_CONFIG.great_second_best_gap > 0.0
+        && REVIEW_CONFIG.brilliant_max_ep_loss > 0.0
+        && REVIEW_CONFIG.brilliant_max_ep_loss <= 0.03
+        && REVIEW_CONFIG.great_second_best_gap >= 15.0
         && REVIEW_CONFIG.tricky_reply_gap > 0.0
         && REVIEW_CONFIG.great_rescue_before_max < 50.0
         && REVIEW_CONFIG.great_rescue_after_min >= 50.0
@@ -284,12 +289,14 @@ pub fn classify_move(
         player_win_pct(f64::from(cp), side).min(loss.before)
     });
 
+    let material_sacrifice = is_material_sacrifice(position, played, previous_move);
+    let tactical_sacrifice = best_move && is_poisoned_piece_sacrifice(position, &next);
     let class = if book {
         CLASS_BOOK
-    } else if (best || loss.win_loss <= REVIEW_CONFIG.excellent_loss)
+    } else if (best || loss.win_loss <= REVIEW_CONFIG.brilliant_max_ep_loss * 100.0)
         && alternative < REVIEW_CONFIG.brilliant_before_max
         && loss.after > REVIEW_CONFIG.brilliant_after_min
-        && is_material_sacrifice(position, played, previous_move)
+        && (material_sacrifice || tactical_sacrifice)
     {
         CLASS_BRILLIANT
     } else if score
@@ -441,6 +448,45 @@ pub fn is_material_sacrifice(
     };
     let already = standing.max(movement.capture().map_or(0, material_value));
     offered - already >= REVIEW_CONFIG.brilliant_material_loss
+}
+
+/// Whether `square` is attacked by `by` and can actually be captured (pinned attackers don't).
+fn is_square_attacked(position: &Chess, square: Square, by: Color) -> bool {
+    position.turn() == by
+        && !position
+            .board()
+            .attacks_to(square, by, position.board().occupied())
+            .is_empty()
+        && position
+            .legal_moves()
+            .iter()
+            .any(|movement| movement.to() == square && movement.is_capture())
+}
+
+fn cheapest_capture_role(position: &Chess, square: Square) -> Option<Role> {
+    position
+        .legal_moves()
+        .iter()
+        .filter(|movement| movement.to() == square && movement.is_capture())
+        .map(|movement| movement.role())
+        .min_by_key(|&role| material_value(role))
+}
+
+/// Tactical / poisoned-piece sacrifice: the best move leaves one of our non-pawn pieces
+/// capturable by a lower-value attacker (a pawn taking a bishop or rook, a rook taking a
+/// queen, or a bishop left en prise after castling), as in Chess.com's Brilliant tactics.
+fn is_poisoned_piece_sacrifice(position: &Chess, next: &Chess) -> bool {
+    let opponent = !position.turn();
+    let board = next.board();
+    let victims = board.by_color(position.turn()) & !board.pawns() & !board.kings();
+    victims.into_iter().any(|square| {
+        let victim = board.role_at(square).unwrap();
+        is_square_attacked(next, square, opponent)
+            && cheapest_capture_role(next, square).is_some_and(|attacker| {
+                material_value(victim) - material_value(attacker)
+                    >= REVIEW_CONFIG.brilliant_material_loss
+            })
+    })
 }
 
 /// chess.com "Tricky" threat: a sacrifice, a mate threat or a fork (a check counts as a target).
@@ -1064,6 +1110,84 @@ mod tests {
             },
         );
         assert_eq!(rf8_class.class, CLASS_BLUNDER);
+    }
+
+    /// Classifies a real Chess.com tactical sacrifice where the played move is Stockfish's best
+    /// and leaves a higher-value piece en prise to a lower-value attacker.
+    fn tactical_sacrifice(
+        fen: &str,
+        san: &str,
+        before_cp: i32,
+        after_cp: i32,
+        second_best_cp: Option<i32>,
+    ) -> ClassifiedMove {
+        let position: Chess = Fen::from_ascii(fen.as_bytes())
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let movement = San::from_ascii(san.as_bytes())
+            .unwrap()
+            .to_move(&position)
+            .unwrap();
+        let next = position.clone().play(&movement).unwrap();
+        let best_uci = movement.to_uci(CastlingMode::Standard).to_string();
+        assert!(
+            is_poisoned_piece_sacrifice(&position, &next),
+            "{san} must leave a piece en prise"
+        );
+        classify_move(
+            &position,
+            &movement,
+            &next,
+            None,
+            MoveScore {
+                before_cp,
+                after_cp,
+                second_best_cp,
+                opponent_second_best_cp: None,
+                best_uci: Some(&best_uci),
+                previous_class: None,
+            },
+        )
+    }
+
+    #[test]
+    fn brilliant_ooo_leaves_b5_bishop_en_prise_with_qd8_mate_threat() {
+        // 11. O-O-O: the b5 bishop stays attacked by ...c6 while 12. Qd8# is threatened.
+        let result = tactical_sacrifice(
+            "rn2kb1r/pp2pppp/2p3q1/1B6/3Q4/8/PPP1PPPP/R3K1NR w KQkq - 0 11",
+            "O-O-O",
+            150,
+            250,
+            Some(-100),
+        );
+        assert_eq!(result.class, CLASS_BRILLIANT);
+    }
+
+    #[test]
+    fn brilliant_qe8_offers_queen_to_f8_rook_with_back_rank_mate() {
+        // 20. Qe8: Rxe8 is answered by 21. Rxe8# on the back rank.
+        let result = tactical_sacrifice(
+            "2b2rk1/2q2ppp/8/8/8/8/4QPPP/4R1K1 w - - 0 20",
+            "Qe8",
+            0,
+            100,
+            Some(-200),
+        );
+        assert_eq!(result.class, CLASS_BRILLIANT);
+    }
+
+    #[test]
+    fn brilliant_rxe6_offers_rook_to_f7_pawn_with_qxe6_fork() {
+        // 39. Rxe6: ...fxe6 is met by 40. Qxe6+ forking the king on g8 and the knight on e7.
+        let result = tactical_sacrifice(
+            "r2q1rk1/ppp1nppp/4b3/8/2Q5/8/PPPP1PPP/RNB1RBK1 w - - 0 39",
+            "Rxe6",
+            200,
+            350,
+            Some(0),
+        );
+        assert_eq!(result.class, CLASS_BRILLIANT);
     }
 
     #[test]
