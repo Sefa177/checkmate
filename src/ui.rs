@@ -191,7 +191,7 @@ impl CheckmateApp {
             #[cfg(target_os = "android")]
             picker_rx,
         };
-        let mut fonts = egui::FontDefinitions::default();
+        let mut fonts = egui::FontDefinitions::empty();
         fonts.font_data.insert(
             "DejaVuSans".to_owned(),
             egui::FontData::from_static(include_bytes!("../assets/DejaVuSans.ttf")),
