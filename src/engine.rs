@@ -18,40 +18,32 @@ const MATE_SCORE: i32 = 10_000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SearchSpeed {
     Quick,
+    Balanced,
     Deep,
 }
 
 impl SearchSpeed {
     pub fn analysis_depth(self) -> u32 {
         match self {
-            #[cfg(target_os = "android")]
-            Self::Deep => 20,
-            #[cfg(not(target_os = "android"))]
-            Self::Deep => 22,
             Self::Quick => 12,
+            Self::Balanced => 15,
+            Self::Deep => 18,
         }
     }
 
     fn analysis_time_ms(self) -> u64 {
         match self {
-            #[cfg(target_os = "android")]
-            Self::Quick => 1_500,
-            #[cfg(not(target_os = "android"))]
-            Self::Quick => 2_000,
-            #[cfg(target_os = "android")]
-            Self::Deep => 4_000,
-            #[cfg(not(target_os = "android"))]
-            Self::Deep => 8_000,
+            Self::Quick => 80,
+            Self::Balanced => 180,
+            Self::Deep => 400,
         }
     }
 
     fn move_time_ms(self) -> u64 {
         match self {
-            #[cfg(target_os = "android")]
-            Self::Quick => 150,
-            #[cfg(not(target_os = "android"))]
-            Self::Quick => 300,
-            Self::Deep => 2_000,
+            Self::Quick => 80,
+            Self::Balanced => 180,
+            Self::Deep => 400,
         }
     }
 }
@@ -580,6 +572,19 @@ mod repro_sign {
     use super::*;
     use crate::analysis::{classify_move, MoveScore, CLASS_BEST, CLASS_BLUNDER, CLASS_MISTAKE};
     use crate::pgn;
+
+    #[test]
+    fn engine_speed_modes_use_expected_limits() {
+        for (speed, depth, time_ms) in [
+            (SearchSpeed::Quick, 12, 80),
+            (SearchSpeed::Balanced, 15, 180),
+            (SearchSpeed::Deep, 18, 400),
+        ] {
+            assert_eq!(speed.analysis_depth(), depth);
+            assert_eq!(speed.analysis_time_ms(), time_ms);
+            assert_eq!(speed.move_time_ms(), time_ms);
+        }
+    }
 
     #[test]
     fn opening_moves_use_white_relative_scores() {

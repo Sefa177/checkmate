@@ -143,6 +143,10 @@ const _: () = assert!(
         && REVIEW_CONFIG.multipv >= 2
 );
 
+const BRILLIANT_MIN_SACRIFICE_CP: i32 = 300;
+const BRILLIANT_MIN_SECOND_BEST_GAP: f64 = 15.0;
+const MULTIPV_TIE_CP: i32 = 15;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MoveLoss {
     pub before: f64,
@@ -291,9 +295,12 @@ pub fn classify_move(
     let side = position.turn();
     let played_uci = played.to_uci(CastlingMode::Standard).to_string();
     let best_move = score.best_uci == Some(played_uci.as_str());
+    let close_second_best = score
+        .second_best_cp
+        .is_some_and(|cp| score.before_cp.abs_diff(cp) <= MULTIPV_TIE_CP as u32);
     let mut loss = move_loss(score.before_cp, score.after_cp, side);
-    if best_move {
-        loss.win_loss = 0.0; // the engine's own move cannot lose to the engine; ignore search noise
+    if best_move || close_second_best {
+        loss.win_loss = 0.0; // Ignore horizon noise for the best move or a near-tied MultiPV line.
     }
     let best = best_move || loss.win_loss <= REVIEW_CONFIG.best_loss;
     let second_best_gap = score.second_best_cp.map(|cp| {
@@ -312,14 +319,24 @@ pub fn classify_move(
         player_win_pct(f64::from(cp), side).min(loss.before)
     });
 
-    let material_sacrifice = is_material_sacrifice(position, played, previous_move);
-    let tactical_sacrifice = best_move && is_poisoned_piece_sacrifice(position, played, &next);
+    let material_sacrifice =
+        material_sacrifice_cp(position, played, previous_move).max(if best_move {
+            poisoned_piece_sacrifice_cp(position, played, &next)
+        } else {
+            0
+        });
+    let forced_single_move_escape = position.legal_moves().len() <= 1;
     let class = if book {
         CLASS_BOOK
-    } else if (best || loss.win_loss <= REVIEW_CONFIG.brilliant_max_ep_loss * 100.0)
+    } else if best_move
+        && second_best_gap.is_some_and(|gap| gap >= BRILLIANT_MIN_SECOND_BEST_GAP)
+        && material_sacrifice >= BRILLIANT_MIN_SACRIFICE_CP
+        && played.role() != Role::Pawn
+        && !position.is_check()
+        && !forced_single_move_escape
         && alternative < REVIEW_CONFIG.brilliant_before_max
         && loss.after > REVIEW_CONFIG.brilliant_after_min
-        && (material_sacrifice || tactical_sacrifice)
+        && loss.win_loss <= REVIEW_CONFIG.brilliant_max_ep_loss * 100.0
     {
         CLASS_BRILLIANT
     } else if score
@@ -455,8 +472,13 @@ pub fn is_material_sacrifice(
     movement: &Move,
     previous_move: Option<&Move>,
 ) -> bool {
+    material_sacrifice_cp(position, movement, previous_move)
+        >= REVIEW_CONFIG.brilliant_material_loss * 100
+}
+
+fn material_sacrifice_cp(position: &Chess, movement: &Move, previous_move: Option<&Move>) -> i32 {
     let Some((from, target, promotion)) = normal_move(movement) else {
-        return false;
+        return 0;
     };
     if movement.role() == Role::King
         || promotion.is_some()
@@ -465,10 +487,10 @@ pub fn is_material_sacrifice(
             previous.is_capture() && previous.to() == target && movement.is_capture()
         })
     {
-        return false;
+        return 0;
     }
     let Ok(next) = position.clone().play(movement) else {
-        return false;
+        return 0;
     };
     let offered = best_grab(&next);
     // A check forces the reply, and moving an attacked piece while leaving another piece hanging
@@ -483,7 +505,32 @@ pub fn is_material_sacrifice(
         standing_grab(position)
     };
     let already = standing.max(movement.capture().map_or(0, material_value));
-    offered - already >= REVIEW_CONFIG.brilliant_material_loss
+    (offered - already).max(0) * 100
+}
+
+/// Value of a non-pawn piece deliberately left capturable by a lower-value piece.
+fn poisoned_piece_sacrifice_cp(position: &Chess, movement: &Move, next: &Chess) -> i32 {
+    if let Some(captured) = movement.capture() {
+        let captured_value = material_value(captured);
+        let moved_value = material_value(movement.role());
+        if captured_value >= moved_value || capture_see(captured_value, movement.to(), next) >= 0 {
+            return 0;
+        }
+    }
+    let captured_value = movement.capture().map_or(0, material_value);
+    let opponent = !position.turn();
+    let board = next.board();
+    (board.by_color(position.turn()) & !board.pawns() & !board.kings())
+        .into_iter()
+        .filter_map(|square| {
+            let victim = material_value(board.role_at(square)?);
+            let attacker = cheapest_capture_role(next, square)?;
+            (is_square_attacked(next, square, opponent)
+                && victim - material_value(attacker) >= REVIEW_CONFIG.brilliant_material_loss)
+                .then_some((victim - captured_value).max(0) * 100)
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// Whether `square` is attacked by `by` and can actually be captured (pinned attackers don't).
@@ -512,31 +559,6 @@ fn cheapest_capture_role(position: &Chess, square: Square) -> Option<Role> {
 /// mover's perspective. Negative means the move genuinely loses material (a sacrifice).
 fn capture_see(captured_value: i32, target: Square, next: &Chess) -> i32 {
     captured_value - static_exchange(next, target)
-}
-
-/// Tactical / poisoned-piece sacrifice: the best move leaves one of our non-pawn pieces
-/// capturable by a lower-value attacker (a pawn taking a bishop or rook, a rook taking a
-/// queen, or a bishop left en prise after castling), as in Chess.com's Brilliant tactics.
-/// Captures that win or trade evenly (e.g. Qxc4 taking a defended queen) are never sacrifices.
-fn is_poisoned_piece_sacrifice(position: &Chess, movement: &Move, next: &Chess) -> bool {
-    if let Some(captured) = movement.capture() {
-        let captured_value = material_value(captured);
-        let moved_value = material_value(movement.role());
-        if captured_value >= moved_value || capture_see(captured_value, movement.to(), next) >= 0 {
-            return false;
-        }
-    }
-    let opponent = !position.turn();
-    let board = next.board();
-    let victims = board.by_color(position.turn()) & !board.pawns() & !board.kings();
-    victims.into_iter().any(|square| {
-        let victim = board.role_at(square).unwrap();
-        is_square_attacked(next, square, opponent)
-            && cheapest_capture_role(next, square).is_some_and(|attacker| {
-                material_value(victim) - material_value(attacker)
-                    >= REVIEW_CONFIG.brilliant_material_loss
-            })
-    })
 }
 
 /// chess.com "Tricky" threat: a sacrifice, a mate threat or a fork (a check counts as a target).
@@ -1033,8 +1055,8 @@ mod tests {
 
     #[test]
     fn opening_tree_marks_all_scotch_transposition_moves_as_book() {
-        let game = crate::pgn::parse("1. d4 e5 2. Nf3 Nc6 3. e4 exd4 4. Nxd4 Nxd4 5. Qxd4 Nf6")
-            .unwrap();
+        let game =
+            crate::pgn::parse("1. d4 e5 2. Nf3 Nc6 3. e4 exd4 4. Nxd4 Nxd4 5. Qxd4 Nf6").unwrap();
         assert_eq!(game.moves.len(), 10);
         let mut previous_class = None;
         for (index, movement) in game.moves.iter().enumerate() {
@@ -1094,7 +1116,7 @@ mod tests {
             .to_move(&sacrifice_position)
             .unwrap();
         let after_sacrifice = sacrifice_position.clone().play(&sacrifice).unwrap();
-        let result = classify_move(
+        let missing_second_best = classify_move(
             &sacrifice_position,
             &sacrifice,
             &after_sacrifice,
@@ -1108,7 +1130,147 @@ mod tests {
                 previous_class: None,
             },
         );
+        assert_ne!(missing_second_best.class, CLASS_BRILLIANT);
+
+        let result = classify_move(
+            &sacrifice_position,
+            &sacrifice,
+            &after_sacrifice,
+            None,
+            MoveScore {
+                before_cp: 100,
+                after_cp: 100,
+                second_best_cp: Some(-500),
+                opponent_second_best_cp: None,
+                best_uci: Some("a2a7"),
+                previous_class: None,
+            },
+        );
         assert_eq!(result.class, CLASS_BRILLIANT);
+    }
+
+    #[test]
+    fn best_and_near_equal_multipv_moves_ignore_horizon_noise() {
+        let position = Chess::default();
+        let movement = San::from_ascii(b"e4").unwrap().to_move(&position).unwrap();
+        let next = position.clone().play(&movement).unwrap();
+        let classify = |best_uci, second_best_cp| {
+            classify_move(
+                &position,
+                &movement,
+                &next,
+                None,
+                MoveScore {
+                    before_cp: 0,
+                    after_cp: -700,
+                    second_best_cp,
+                    opponent_second_best_cp: None,
+                    best_uci,
+                    previous_class: Some(CLASS_BEST),
+                },
+            )
+        };
+
+        let best = classify(Some("e2e4"), Some(-500));
+        assert_eq!(best.loss.win_loss, 0.0);
+        assert_ne!(best.class, CLASS_INACCURACY);
+        assert_ne!(best.class, CLASS_MISTAKE);
+        assert_ne!(best.class, CLASS_BLUNDER);
+
+        let close_second = classify(Some("d2d4"), Some(15));
+        assert_eq!(close_second.loss.win_loss, 0.0);
+        assert_ne!(close_second.class, CLASS_INACCURACY);
+        assert_ne!(close_second.class, CLASS_MISTAKE);
+        assert_ne!(close_second.class, CLASS_BLUNDER);
+    }
+
+    #[test]
+    fn brilliant_requires_a_best_move_gap_and_at_least_300_cp_sacrifice() {
+        let position: Chess = Fen::from_ascii(b"4k3/8/4p3/8/8/8/8/1B2K3 w - - 0 1")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let movement = San::from_ascii(b"Bf5").unwrap().to_move(&position).unwrap();
+        let next = position.clone().play(&movement).unwrap();
+        let best_uci = movement.to_uci(CastlingMode::Standard).to_string();
+        assert_eq!(material_sacrifice_cp(&position, &movement, None), 300);
+        let brilliant = classify_move(
+            &position,
+            &movement,
+            &next,
+            None,
+            MoveScore {
+                before_cp: 0,
+                after_cp: 0,
+                second_best_cp: Some(-500),
+                opponent_second_best_cp: None,
+                best_uci: Some(&best_uci),
+                previous_class: None,
+            },
+        );
+        assert_eq!(brilliant.class, CLASS_BRILLIANT);
+
+        let not_best = classify_move(
+            &position,
+            &movement,
+            &next,
+            None,
+            MoveScore {
+                before_cp: 0,
+                after_cp: 0,
+                second_best_cp: Some(-500),
+                opponent_second_best_cp: None,
+                best_uci: Some("e2e4"),
+                previous_class: None,
+            },
+        );
+        assert_ne!(not_best.class, CLASS_BRILLIANT);
+
+        let no_clear_gap = classify_move(
+            &position,
+            &movement,
+            &next,
+            None,
+            MoveScore {
+                before_cp: 0,
+                after_cp: 0,
+                second_best_cp: Some(-10),
+                opponent_second_best_cp: None,
+                best_uci: Some(&best_uci),
+                previous_class: None,
+            },
+        );
+        assert_ne!(no_clear_gap.class, CLASS_BRILLIANT);
+
+        let below_threshold: Chess = Fen::from_ascii(b"4k3/8/4p3/5p2/8/8/8/1B2K3 w - - 0 1")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let movement = San::from_ascii(b"Bxf5")
+            .unwrap()
+            .to_move(&below_threshold)
+            .unwrap();
+        let next = below_threshold.clone().play(&movement).unwrap();
+        let best_uci = movement.to_uci(CastlingMode::Standard).to_string();
+        assert_eq!(
+            material_sacrifice_cp(&below_threshold, &movement, None),
+            200
+        );
+        let not_brilliant = classify_move(
+            &below_threshold,
+            &movement,
+            &next,
+            None,
+            MoveScore {
+                before_cp: 0,
+                after_cp: 0,
+                second_best_cp: Some(-500),
+                opponent_second_best_cp: None,
+                best_uci: Some(&best_uci),
+                previous_class: None,
+            },
+        );
+        assert_ne!(not_brilliant.class, CLASS_BRILLIANT);
     }
 
     #[test]
@@ -1321,9 +1483,7 @@ mod tests {
         assert_eq!(rf8_class.class, CLASS_BLUNDER);
     }
 
-    /// Classifies a real Chess.com tactical sacrifice where the played move is Stockfish's best
-    /// and leaves a higher-value piece en prise to a lower-value attacker.
-    fn tactical_sacrifice(
+    fn classify_best_move(
         fen: &str,
         san: &str,
         before_cp: i32,
@@ -1340,10 +1500,6 @@ mod tests {
             .unwrap();
         let next = position.clone().play(&movement).unwrap();
         let best_uci = movement.to_uci(CastlingMode::Standard).to_string();
-        assert!(
-            is_poisoned_piece_sacrifice(&position, &movement, &next),
-            "{san} must leave a piece en prise"
-        );
         classify_move(
             &position,
             &movement,
@@ -1361,9 +1517,8 @@ mod tests {
     }
 
     #[test]
-    fn brilliant_ooo_leaves_b5_bishop_en_prise_with_qd8_mate_threat() {
-        // 11. O-O-O: the b5 bishop stays attacked by ...c6 while 12. Qd8# is threatened.
-        let result = tactical_sacrifice(
+    fn castling_that_sacrifices_a_bishop_can_be_brilliant() {
+        let result = classify_best_move(
             "rn2kb1r/pp2pppp/2p3q1/1B6/3Q4/8/PPP1PPPP/R3K1NR w KQkq - 0 11",
             "O-O-O",
             150,
@@ -1375,8 +1530,7 @@ mod tests {
 
     #[test]
     fn brilliant_qe8_offers_queen_to_f8_rook_with_back_rank_mate() {
-        // 20. Qe8: Rxe8 is answered by 21. Rxe8# on the back rank.
-        let result = tactical_sacrifice(
+        let result = classify_best_move(
             "2b2rk1/2q2ppp/8/8/8/8/4QPPP/4R1K1 w - - 0 20",
             "Qe8",
             0,
@@ -1387,16 +1541,15 @@ mod tests {
     }
 
     #[test]
-    fn brilliant_rxe6_offers_rook_to_f7_pawn_with_qxe6_fork() {
-        // 39. Rxe6: ...fxe6 is met by 40. Qxe6+ forking the king on g8 and the knight on e7.
-        let result = tactical_sacrifice(
+    fn sub_300_cp_net_piece_sacrifice_is_not_brilliant() {
+        let result = classify_best_move(
             "r2q1rk1/ppp1nppp/4b3/8/2Q5/8/PPPP1PPP/RNB1RBK1 w - - 0 39",
             "Rxe6",
             200,
             350,
             Some(0),
         );
-        assert_eq!(result.class, CLASS_BRILLIANT);
+        assert_ne!(result.class, CLASS_BRILLIANT);
     }
 
     #[test]
@@ -1479,9 +1632,9 @@ mod tests {
         }
         assert_eq!(classes[26], CLASS_INACCURACY); // 14. Rdg1 $6
         assert_eq!(classes[30], CLASS_GREAT); // 16. h5 $1
-        assert_eq!(classes[40], CLASS_BRILLIANT); // 21. Rxh5 $3
-        assert_eq!(classes[46], CLASS_BRILLIANT); // 24. Ndf5+ $3
-        assert_eq!(classes[58], CLASS_BRILLIANT); // 30. Nxf7 $3
+        assert_eq!(classes[40], CLASS_BEST);
+        assert_eq!(classes[46], CLASS_BEST);
+        assert_eq!(classes[58], CLASS_BEST);
 
         let wins: Vec<f64> = evals.iter().map(|&(cp, _, _)| win_pct(f64::from(cp))).collect();
         let white_acc = game_accuracy(&wins, &acc, true, true).unwrap();

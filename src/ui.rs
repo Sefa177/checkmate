@@ -219,7 +219,7 @@ impl CheckmateApp {
             black_elo: 1_600,
             white_full_strength: false,
             black_full_strength: false,
-            speed: SearchSpeed::Quick,
+            speed: SearchSpeed::Balanced,
             light_theme: false,
             selected: None,
             promotion: None,
@@ -881,6 +881,13 @@ impl CheckmateApp {
                 .clicked()
             {
                 self.speed = SearchSpeed::Quick;
+                self.speed_changed();
+            }
+            if ui
+                .selectable_label(self.speed == SearchSpeed::Balanced, "Balanced")
+                .clicked()
+            {
+                self.speed = SearchSpeed::Balanced;
                 self.speed_changed();
             }
             if ui
