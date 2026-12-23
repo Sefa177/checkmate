@@ -152,6 +152,7 @@ pub struct MoveLoss {
 
 #[derive(Clone, Copy, Debug)]
 pub struct MoveScore<'a> {
+    /// All evaluation scores are centipawns from White's perspective.
     pub before_cp: i32,
     pub after_cp: i32,
     pub second_best_cp: Option<i32>,

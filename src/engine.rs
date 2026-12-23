@@ -58,9 +58,12 @@ impl SearchSpeed {
 
 #[derive(Clone, Debug, Default)]
 pub struct EngineAnalysis {
+    /// Centipawns from White's perspective: positive favors White.
     pub cp: i32,
+    /// Mate distance from White's perspective.
     pub mate: Option<i32>,
     pub best: Option<String>,
+    /// Second-best centipawn score from White's perspective.
     pub second_cp: Option<i32>,
 }
 
@@ -350,11 +353,6 @@ impl UciEngine {
             speed.analysis_time_ms()
         ))?;
 
-        let white_sign = if position.turn() == Color::White {
-            1
-        } else {
-            -1
-        };
         let mut scores = [None; 2];
         let mut fallback_scores = [None; 2];
         let mut best = None;
@@ -383,14 +381,8 @@ impl UciEngine {
             else {
                 return;
             };
-            let (cp, mate) = if *score_type == "mate" {
-                let sign = raw.signum();
-                (
-                    white_sign * sign * (MATE_SCORE - raw.abs()),
-                    Some(white_sign * raw),
-                )
-            } else {
-                (white_sign * raw, None)
+            let Some((cp, mate)) = parse_white_relative_score(score_type, raw) else {
+                return;
             };
             if is_bound {
                 fallback_scores[index] = Some((cp, mate));
@@ -429,6 +421,14 @@ impl UciEngine {
         })?;
         best.filter(|move_| *move_ != "(none)")
             .ok_or_else(|| "Stockfish did not return a legal move".to_owned())
+    }
+}
+
+fn parse_white_relative_score(score_type: &str, raw: i32) -> Option<(i32, Option<i32>)> {
+    match score_type {
+        "cp" => Some((raw, None)),
+        "mate" => Some((raw.signum() * (MATE_SCORE - raw.abs()), Some(raw))),
+        _ => None,
     }
 }
 
@@ -573,4 +573,50 @@ fn bundled_engine() -> Result<PathBuf, String> {
         .map(|library| library.with_file_name("libstockfish.so"))
         .find(|path| path.is_file())
         .ok_or_else(|| "Stockfish was not found in Android's native library directory".to_owned())
+}
+
+#[cfg(test)]
+mod repro_sign {
+    use super::*;
+    use crate::analysis::{classify_move, MoveScore, CLASS_BEST, CLASS_BLUNDER, CLASS_MISTAKE};
+    use crate::pgn;
+
+    #[test]
+    fn opening_moves_use_white_relative_scores() {
+        assert_eq!(parse_white_relative_score("cp", 32), Some((32, None)));
+        assert_eq!(parse_white_relative_score("cp", -32), Some((-32, None)));
+        assert_eq!(
+            parse_white_relative_score("mate", -3),
+            Some((-9_997, Some(-3)))
+        );
+
+        let game = pgn::parse("1. d4 e5 2. Nf3 Nc6 3. e4").unwrap();
+        let white_scores = [18, 12, 15, 10, 14, 9];
+        let scores: Vec<_> = white_scores
+            .into_iter()
+            .map(|score| parse_white_relative_score("cp", score).unwrap().0)
+            .collect();
+        for (index, movement) in game.moves.iter().enumerate() {
+            let classified = classify_move(
+                &game.positions[index],
+                movement,
+                &game.positions[index + 1],
+                index.checked_sub(1).map(|previous| &game.moves[previous]),
+                MoveScore {
+                    before_cp: scores[index],
+                    after_cp: scores[index + 1],
+                    second_best_cp: None,
+                    opponent_second_best_cp: None,
+                    best_uci: None,
+                    previous_class: Some(CLASS_BEST),
+                },
+            );
+            assert!(
+                classified.class != CLASS_MISTAKE && classified.class != CLASS_BLUNDER,
+                "{} flagged as {}",
+                game.sans[index],
+                classified.class
+            );
+        }
+    }
 }
