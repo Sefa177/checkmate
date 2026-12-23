@@ -24,12 +24,11 @@ pub struct ReviewConfig {
     pub excellent_loss: f64,
     pub good_loss: f64,
     pub inaccuracy_loss: f64,
-    /// Maximum win% loss for a Mistake before it becomes a Blunder (23 points = 0.23 EP).
+    /// Win% loss at or above this (30 points = 0.30 EP) is a Blunder unless it is only a
+    /// positional drop; losses in [0.16, 0.30) stay Mistakes.
     pub mistake_loss: f64,
-    /// Resulting centipawn band (±1 pawn) that is still considered balanced, never a Blunder.
-    pub balanced_cp_band: i32,
-    /// Resulting eval beyond ±2.5 pawns means the position was broken: always a Blunder.
-    pub blunder_cp_band: i32,
+    /// Newly offered net material loss in centipawns that turns a move into a Blunder.
+    pub blunder_material_drop_cp: i32,
     pub cp_clamp: f64,
     pub mate_floor_cp: f64,
     pub brilliant_material_loss: i32,
@@ -70,9 +69,8 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     excellent_loss: 2.0,
     good_loss: 5.0,
     inaccuracy_loss: 10.0,
-    mistake_loss: 23.0,
-    balanced_cp_band: 100,
-    blunder_cp_band: 250,
+    mistake_loss: 30.0,
+    blunder_material_drop_cp: 250,
     cp_clamp: 1000.0,
     mate_floor_cp: 9_000.0,
     brilliant_material_loss: 2,
@@ -88,10 +86,10 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     miss_before_min: 55.0,
     miss_after_max: 50.0,
     accuracy_scale: 103.1668,
-    accuracy_exponent: 0.032,
+    accuracy_exponent: 0.042,
     accuracy_offset: 3.1668,
-    accuracy_floor: 12.0,
-    harmonic_weight: 0.65,
+    accuracy_floor: 0.0,
+    harmonic_weight: 0.55,
     harmonic_floor: 0.01,
     volatility_window_divisor: 10,
     volatility_window_min: 2,
@@ -111,9 +109,7 @@ const _: () = assert!(
         && REVIEW_CONFIG.excellent_loss < REVIEW_CONFIG.good_loss
         && REVIEW_CONFIG.good_loss < REVIEW_CONFIG.inaccuracy_loss
         && REVIEW_CONFIG.inaccuracy_loss < REVIEW_CONFIG.mistake_loss
-        && REVIEW_CONFIG.balanced_cp_band > 0
-        && REVIEW_CONFIG.balanced_cp_band < REVIEW_CONFIG.blunder_cp_band
-        && (REVIEW_CONFIG.blunder_cp_band as f64) < REVIEW_CONFIG.cp_clamp
+        && REVIEW_CONFIG.blunder_material_drop_cp >= 200
         && REVIEW_CONFIG.cp_clamp > 0.0
         && REVIEW_CONFIG.mate_floor_cp > REVIEW_CONFIG.cp_clamp
         && REVIEW_CONFIG.mate_floor_cp < REVIEW_CONFIG.mate_cp as f64
@@ -131,7 +127,7 @@ const _: () = assert!(
         && REVIEW_CONFIG.miss_before_min > REVIEW_CONFIG.miss_after_max
         && REVIEW_CONFIG.accuracy_scale > REVIEW_CONFIG.accuracy_offset
         && REVIEW_CONFIG.accuracy_exponent > 0.0
-        && REVIEW_CONFIG.accuracy_exponent <= 0.04
+        && REVIEW_CONFIG.accuracy_exponent <= 0.05
         && REVIEW_CONFIG.accuracy_floor >= 0.0
         && REVIEW_CONFIG.accuracy_floor < 50.0
         && REVIEW_CONFIG.harmonic_weight > 0.0
@@ -207,8 +203,8 @@ pub fn move_loss(before_cp: i32, after_cp: i32, color: Color) -> MoveLoss {
     }
 }
 
-/// Chess.com CAPS2-style move accuracy, softened with a balanced floor so a couple of
-/// blunders in an otherwise strong game do not drag the whole game toward 0%.
+/// Chess.com CAPS2-style move accuracy: exponential decay in expected-points loss with no
+/// artificial floor, so scattered errors lower the game score realistically.
 pub fn move_accuracy(win_loss: f64) -> f64 {
     let raw = REVIEW_CONFIG.accuracy_scale
         * (-REVIEW_CONFIG.accuracy_exponent * win_loss.max(0.0)).exp()
@@ -263,8 +259,8 @@ pub fn game_accuracy(
 pub fn estimated_rating(accuracy: f64) -> i32 {
     const ANCHORS: [(f64, f64); 8] = [
         (50.0, 400.0),
-        (60.0, 750.0),
-        (70.0, 1150.0),
+        (60.0, 900.0),
+        (65.0, 1350.0),
         (80.0, 1500.0),
         (90.0, 2150.0),
         (95.0, 2600.0),
@@ -346,22 +342,18 @@ pub fn classify_move(
     } else if best {
         CLASS_BEST
     } else {
+        let material_blunder = loss.win_loss > REVIEW_CONFIG.inaccuracy_loss
+            && material_drop(position, played, &next) >= REVIEW_CONFIG.blunder_material_drop_cp;
         if loss.win_loss <= REVIEW_CONFIG.excellent_loss {
             CLASS_EXCELLENT
         } else if loss.win_loss <= REVIEW_CONFIG.good_loss {
             CLASS_GOOD
         } else if loss.win_loss <= REVIEW_CONFIG.inaccuracy_loss {
             CLASS_INACCURACY
-        } else if loss.win_loss <= REVIEW_CONFIG.mistake_loss
-            || score.after_cp.abs() <= REVIEW_CONFIG.balanced_cp_band
-        {
-            if score.after_cp.abs() >= REVIEW_CONFIG.blunder_cp_band {
-                CLASS_BLUNDER
-            } else {
-                CLASS_MISTAKE
-            }
-        } else {
+        } else if loss.win_loss >= REVIEW_CONFIG.mistake_loss || material_blunder {
             CLASS_BLUNDER
+        } else {
+            CLASS_MISTAKE
         }
     };
 
@@ -439,6 +431,17 @@ fn standing_grab(position: &Chess) -> i32 {
         .ok()
         .and_then(|fen| fen.into_position::<Chess>(CastlingMode::Standard).ok())
         .map_or(0, |flipped| best_grab(&flipped))
+}
+
+/// Net piece material the opponent gains because of `movement`, in centipawns: what they can
+/// newly take after the move, minus what they could already take and minus what we captured.
+fn material_drop(position: &Chess, movement: &Move, next: &Chess) -> i32 {
+    let target = movement.to();
+    let moved_val = material_value(movement.role());
+    let loss_on_target = capture_see(moved_val, target, next).max(0);
+    let captured = movement.capture().map_or(0, material_value);
+    let offered = loss_on_target.min(moved_val).saturating_sub(standing_grab(position)).saturating_sub(captured);
+    100 * offered
 }
 
 /// A real piece sacrifice: the move offers the opponent a knight/bishop/rook/queen worth at
@@ -815,8 +818,9 @@ mod tests {
         assert_eq!(classified(50.0, 47.9), CLASS_GOOD);
         assert_eq!(classified(50.0, 44.9), CLASS_INACCURACY);
         assert_eq!(classified(50.0, 39.9), CLASS_MISTAKE);
-        assert_eq!(classified(50.0, 29.9), CLASS_MISTAKE);
-        assert_eq!(classified(50.0, 26.0), CLASS_BLUNDER);
+        assert_eq!(classified(50.0, 34.0), CLASS_MISTAKE);
+        assert_eq!(classified(50.0, 20.1), CLASS_MISTAKE);
+        assert_eq!(classified(50.0, 15.0), CLASS_BLUNDER);
     }
 
     #[test]
@@ -860,13 +864,25 @@ mod tests {
             CLASS_MISTAKE
         );
 
-        // Breaking the position beyond -2.5 is still a Blunder even if the EP drop is modest.
+        // 27... Re4+ gives check with no material loss; the ~25 win% drop stays a Mistake.
+        assert_eq!(
+            classify_fen(
+                "6k1/6pp/4p3/4rp2/5K2/8/5PPP/8 b - - 0 27",
+                "Re4+",
+                0,
+                180
+            )
+            .class,
+            CLASS_MISTAKE
+        );
+
+        // A ~31 win% drop (0.0 -> -3.0) is still a Blunder.
         assert_eq!(
             classify_fen(
                 "r1bq1rk1/pp2ppbp/2np1np1/8/3b4/2N5/PP2B1PP/R1BQ1RK1 w - - 0 14",
                 "Be3",
                 60,
-                -260
+                -300
             )
             .class,
             CLASS_BLUNDER
@@ -891,7 +907,7 @@ mod tests {
         let floor = REVIEW_CONFIG.accuracy_floor;
         let expected = floor
             + (1.0 - floor / 100.0)
-                * (103.1668 * (-0.032_f64 * 4.0).exp() - 3.1668);
+                * (103.1668 * (-0.042_f64 * 4.0).exp() - 3.1668);
         assert!((move_accuracy(4.0) - expected).abs() < 1e-10);
         assert_eq!(move_accuracy(0.0), 100.0);
         assert!(move_accuracy(2.0) > move_accuracy(5.0));
@@ -917,7 +933,8 @@ mod tests {
         assert_eq!(estimated_rating(0.0), 400);
         assert_eq!(estimated_rating(f64::NAN), 400);
         assert_eq!(estimated_rating(50.0), 400);
-        assert_eq!(estimated_rating(70.0), 1150);
+        assert_eq!(estimated_rating(65.0), 1350);
+        assert_eq!(estimated_rating(70.0), 1400);
         assert_eq!(estimated_rating(80.0), 1500);
         assert_eq!(estimated_rating(85.0), 1825);
         assert_eq!(estimated_rating(90.0), 2150);
@@ -939,12 +956,12 @@ mod tests {
         white_losses.extend(std::iter::repeat_n(0.2, 13)); // Best
         white_losses.extend([1.0, 1.0]); // Excellent
         white_losses.extend([0.0, 0.0]); // overwritten below with the two Blunders
-        white_losses[15] = 60.0;
-        white_losses[22] = 60.0;
+        white_losses[15] = 32.0;
+        white_losses[22] = 32.0;
         assert_eq!(white_losses.len(), 25);
         let mut black_losses = vec![0.3; 25];
-        black_losses[16] = 60.0;
-        black_losses[23] = 60.0;
+        black_losses[16] = 32.0;
+        black_losses[23] = 32.0;
 
         let mut wins: Vec<f64> = vec![50.0];
         let mut acc = Vec::with_capacity(50);
