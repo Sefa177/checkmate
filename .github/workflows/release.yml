@@ -17,7 +17,6 @@ jobs:
   desktop:
     name: Build ${{ matrix.artifact }}
     runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.artifact == 'Checkmate-macos-arm64' }}
     strategy:
       fail-fast: false
       matrix:
@@ -32,11 +31,6 @@ jobs:
             asset: stockfish-linux-x86-64-universal.tar.gz
             binary: checkmate
             artifact: Checkmate-linux-x64
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            asset: stockfish-macos-universal.tar.gz
-            binary: checkmate
-            artifact: Checkmate-macos-arm64
           - runner: macos-15-intel
             target: x86_64-apple-darwin
             asset: stockfish-macos-universal.tar.gz
@@ -155,7 +149,6 @@ jobs:
 
   release:
     needs: [desktop, android]
-    if: always() && (needs.desktop.result == 'success' || needs.desktop.result == 'failure') && (needs.android.result == 'success' || needs.android.result == 'failure')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -167,9 +160,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          shopt -s nullglob
-          files=(dist/*)
-          test "${#files[@]}" -gt 0
-          gh release create "$RELEASE_TAG" "${files[@]}" \
+          gh release create "$RELEASE_TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --generate-notes
