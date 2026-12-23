@@ -1032,6 +1032,36 @@ mod tests {
     }
 
     #[test]
+    fn opening_tree_marks_all_scotch_transposition_moves_as_book() {
+        let game = crate::pgn::parse("1. d4 e5 2. Nf3 Nc6 3. e4 exd4 4. Nxd4 Nxd4 5. Qxd4 Nf6")
+            .unwrap();
+        assert_eq!(game.moves.len(), 10);
+        let mut previous_class = None;
+        for (index, movement) in game.moves.iter().enumerate() {
+            let classified = classify_move(
+                &game.positions[index],
+                movement,
+                &game.positions[index + 1],
+                index.checked_sub(1).map(|previous| &game.moves[previous]),
+                MoveScore {
+                    before_cp: 0,
+                    after_cp: 0,
+                    second_best_cp: None,
+                    opponent_second_best_cp: None,
+                    best_uci: None,
+                    previous_class,
+                },
+            );
+            assert_eq!(
+                classified.class, CLASS_BOOK,
+                "{} was not marked Book",
+                game.sans[index]
+            );
+            previous_class = Some(classified.class);
+        }
+    }
+
+    #[test]
     fn brilliant_and_great_require_material_or_a_unique_best_move() {
         let position: Chess = Fen::from_ascii(b"4k3/8/8/8/8/8/R7/4K3 w - - 0 1")
             .unwrap()
