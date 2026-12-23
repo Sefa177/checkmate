@@ -306,7 +306,7 @@ pub fn classify_move(
     });
 
     let material_sacrifice = is_material_sacrifice(position, played, previous_move);
-    let tactical_sacrifice = best_move && is_poisoned_piece_sacrifice(position, &next);
+    let tactical_sacrifice = best_move && is_poisoned_piece_sacrifice(position, played, &next);
     let class = if book {
         CLASS_BOOK
     } else if (best || loss.win_loss <= REVIEW_CONFIG.brilliant_max_ep_loss * 100.0)
@@ -488,10 +488,24 @@ fn cheapest_capture_role(position: &Chess, square: Square) -> Option<Role> {
         .min_by_key(|&role| material_value(role))
 }
 
+/// Static exchange evaluation of `movement`'s capture on its destination square from the
+/// mover's perspective. Negative means the move genuinely loses material (a sacrifice).
+fn capture_see(captured_value: i32, target: Square, next: &Chess) -> i32 {
+    captured_value - static_exchange(next, target)
+}
+
 /// Tactical / poisoned-piece sacrifice: the best move leaves one of our non-pawn pieces
 /// capturable by a lower-value attacker (a pawn taking a bishop or rook, a rook taking a
 /// queen, or a bishop left en prise after castling), as in Chess.com's Brilliant tactics.
-fn is_poisoned_piece_sacrifice(position: &Chess, next: &Chess) -> bool {
+/// Captures that win or trade evenly (e.g. Qxc4 taking a defended queen) are never sacrifices.
+fn is_poisoned_piece_sacrifice(position: &Chess, movement: &Move, next: &Chess) -> bool {
+    if let Some(captured) = movement.capture() {
+        let captured_value = material_value(captured);
+        let moved_value = material_value(movement.role());
+        if captured_value >= moved_value || capture_see(captured_value, movement.to(), next) >= 0 {
+            return false;
+        }
+    }
     let opponent = !position.turn();
     let board = next.board();
     let victims = board.by_color(position.turn()) & !board.pawns() & !board.kings();
@@ -1195,7 +1209,7 @@ mod tests {
         let next = position.clone().play(&movement).unwrap();
         let best_uci = movement.to_uci(CastlingMode::Standard).to_string();
         assert!(
-            is_poisoned_piece_sacrifice(&position, &next),
+            is_poisoned_piece_sacrifice(&position, &movement, &next),
             "{san} must leave a piece en prise"
         );
         classify_move(
@@ -1251,6 +1265,43 @@ mod tests {
             Some(0),
         );
         assert_eq!(result.class, CLASS_BRILLIANT);
+    }
+
+    #[test]
+    fn free_queen_capture_is_not_brilliant() {
+        // 6... Qc4?? is defended by the e6 bishop, but 7. Qxc4 wins the queen: after
+        // 7... Bxc4 8. Bxc4 White nets a bishop (SEE = +3), so there is no sacrifice.
+        let position: Chess = Fen::from_ascii(
+            b"rnb1k1nr/ppp2ppp/4b3/4p3/2q1P3/3Q4/PPPP1PPP/RNB1KBNR w KQkq - 0 7",
+        )
+        .unwrap()
+        .into_position(CastlingMode::Standard)
+        .unwrap();
+        let movement = San::from_ascii(b"Qxc4")
+            .unwrap()
+            .to_move(&position)
+            .unwrap();
+        let next = position.clone().play(&movement).unwrap();
+        let result = classify_move(
+            &position,
+            &movement,
+            &next,
+            None,
+            MoveScore {
+                before_cp: 0,
+                after_cp: 300,
+                second_best_cp: Some(-100),
+                opponent_second_best_cp: None,
+                best_uci: Some("d3c4"),
+                previous_class: None,
+            },
+        );
+        assert_ne!(result.class, CLASS_BRILLIANT);
+        assert!(
+            result.class == CLASS_BEST || result.class == CLASS_GREAT,
+            "expected Best or Great, got class {}",
+            result.class
+        );
     }
 
     #[test]
