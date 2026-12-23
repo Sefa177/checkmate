@@ -31,11 +31,6 @@ jobs:
             asset: stockfish-linux-x86-64-universal.tar.gz
             binary: checkmate
             artifact: Checkmate-linux-x64
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-            asset: stockfish-macos-universal.tar.gz
-            binary: checkmate
-            artifact: Checkmate-macos-x64
     steps:
       - uses: actions/checkout@v4
         with:
