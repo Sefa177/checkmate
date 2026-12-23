@@ -277,7 +277,8 @@ pub fn classify_move(
             .is_some_and(|previous| previous.is_capture() && previous.to() == played.to());
     let forced_check = next.is_check()
         && position.legal_moves().len() <= REVIEW_CONFIG.forced_check_max_legal_moves;
-    let book = is_book_position(next);
+    let in_book = score.previous_class.is_none_or(|class| class == CLASS_BOOK);
+    let book = in_book && is_book_position(next);
     // win% if the best move had not been found: must not already be won
     let alternative = score.second_best_cp.map_or(loss.before, |cp| {
         player_win_pct(f64::from(cp), side).min(loss.before)
@@ -1117,5 +1118,78 @@ mod tests {
         let black_acc = game_accuracy(&wins, &acc, true, false).unwrap();
         assert!(white_acc > black_acc);
         assert!(white_acc > 90.0 && black_acc > 75.0 && black_acc < 90.0);
+    }
+
+    #[test]
+    fn book_phase_never_reenters_after_leaving_theory() {
+        // Direct check: a known book position stops being Book once theory has been exited.
+        let before_bb5 = position(&["e4", "e5", "Nf3", "Nc6"]);
+        let bb5 = San::from_ascii(b"Bb5")
+            .unwrap()
+            .to_move(&before_bb5)
+            .unwrap();
+        let after_bb5 = before_bb5.clone().play(&bb5).unwrap();
+        assert!(is_book_position(&after_bb5));
+
+        let score = |previous_class| MoveScore {
+            before_cp: 20,
+            after_cp: 20,
+            second_best_cp: None,
+            opponent_second_best_cp: None,
+            best_uci: Some("f1b5"),
+            previous_class,
+        };
+        assert_eq!(
+            classify_move(&before_bb5, &bb5, &after_bb5, None, score(None)).class,
+            CLASS_BOOK
+        );
+        assert_eq!(
+            classify_move(&before_bb5, &bb5, &after_bb5, None, score(Some(CLASS_BOOK))).class,
+            CLASS_BOOK
+        );
+        assert_eq!(
+            classify_move(&before_bb5, &bb5, &after_bb5, None, score(Some(CLASS_BEST))).class,
+            CLASS_BEST
+        );
+
+        // Game-level check on immortal.pgn (leaves theory early, later transposes back into book).
+        let game = crate::pgn::parse(include_str!("../data/immortal.pgn")).unwrap();
+        let mut in_book = true;
+        let mut left_book = false;
+        let mut transposed_back = false;
+        let mut previous_class = None;
+        for (i, movement) in game.moves.iter().enumerate() {
+            let book_pos = is_book_position(&game.positions[i + 1]);
+            let classified = classify_move(
+                &game.positions[i],
+                movement,
+                &game.positions[i + 1],
+                i.checked_sub(1).map(|p| &game.moves[p]),
+                MoveScore {
+                    before_cp: 0,
+                    after_cp: 0,
+                    second_best_cp: None,
+                    opponent_second_best_cp: None,
+                    best_uci: None,
+                    previous_class,
+                },
+            );
+            if classified.class == CLASS_BOOK {
+                assert!(in_book, "move {} re-entered Book after leaving theory", game.sans[i]);
+            } else {
+                in_book = false;
+                left_book = true;
+            }
+            if left_book && book_pos {
+                transposed_back = true;
+                assert_ne!(classified.class, CLASS_BOOK);
+            }
+            previous_class = Some(classified.class);
+        }
+        assert!(left_book);
+        assert!(
+            transposed_back,
+            "expected immortal.pgn to transpose back into a book position after leaving theory"
+        );
     }
 }
