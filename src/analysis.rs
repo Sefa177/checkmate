@@ -24,7 +24,12 @@ pub struct ReviewConfig {
     pub excellent_loss: f64,
     pub good_loss: f64,
     pub inaccuracy_loss: f64,
+    /// Maximum win% loss for a Mistake before it becomes a Blunder (23 points = 0.23 EP).
     pub mistake_loss: f64,
+    /// Resulting centipawn band (±1 pawn) that is still considered balanced, never a Blunder.
+    pub balanced_cp_band: i32,
+    /// Resulting eval beyond ±2.5 pawns means the position was broken: always a Blunder.
+    pub blunder_cp_band: i32,
     pub cp_clamp: f64,
     pub mate_floor_cp: f64,
     pub brilliant_material_loss: i32,
@@ -65,7 +70,9 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     excellent_loss: 2.0,
     good_loss: 5.0,
     inaccuracy_loss: 10.0,
-    mistake_loss: 20.0,
+    mistake_loss: 23.0,
+    balanced_cp_band: 100,
+    blunder_cp_band: 250,
     cp_clamp: 1000.0,
     mate_floor_cp: 9_000.0,
     brilliant_material_loss: 2,
@@ -104,6 +111,9 @@ const _: () = assert!(
         && REVIEW_CONFIG.excellent_loss < REVIEW_CONFIG.good_loss
         && REVIEW_CONFIG.good_loss < REVIEW_CONFIG.inaccuracy_loss
         && REVIEW_CONFIG.inaccuracy_loss < REVIEW_CONFIG.mistake_loss
+        && REVIEW_CONFIG.balanced_cp_band > 0
+        && REVIEW_CONFIG.balanced_cp_band < REVIEW_CONFIG.blunder_cp_band
+        && (REVIEW_CONFIG.blunder_cp_band as f64) < REVIEW_CONFIG.cp_clamp
         && REVIEW_CONFIG.cp_clamp > 0.0
         && REVIEW_CONFIG.mate_floor_cp > REVIEW_CONFIG.cp_clamp
         && REVIEW_CONFIG.mate_floor_cp < REVIEW_CONFIG.mate_cp as f64
@@ -342,8 +352,14 @@ pub fn classify_move(
             CLASS_GOOD
         } else if loss.win_loss <= REVIEW_CONFIG.inaccuracy_loss {
             CLASS_INACCURACY
-        } else if loss.win_loss <= REVIEW_CONFIG.mistake_loss {
-            CLASS_MISTAKE
+        } else if loss.win_loss <= REVIEW_CONFIG.mistake_loss
+            || score.after_cp.abs() <= REVIEW_CONFIG.balanced_cp_band
+        {
+            if score.after_cp.abs() >= REVIEW_CONFIG.blunder_cp_band {
+                CLASS_BLUNDER
+            } else {
+                CLASS_MISTAKE
+            }
         } else {
             CLASS_BLUNDER
         }
@@ -799,7 +815,75 @@ mod tests {
         assert_eq!(classified(50.0, 47.9), CLASS_GOOD);
         assert_eq!(classified(50.0, 44.9), CLASS_INACCURACY);
         assert_eq!(classified(50.0, 39.9), CLASS_MISTAKE);
-        assert_eq!(classified(50.0, 29.9), CLASS_BLUNDER);
+        assert_eq!(classified(50.0, 29.9), CLASS_MISTAKE);
+        assert_eq!(classified(50.0, 26.0), CLASS_BLUNDER);
+    }
+
+    #[test]
+    fn positional_errors_stay_mistakes_while_material_losses_are_blunders() {
+        let classify_fen = |fen: &str, san: &str, before_cp: i32, after_cp: i32| {
+            let position: Chess = Fen::from_ascii(fen.as_bytes())
+                .unwrap()
+                .into_position(CastlingMode::Standard)
+                .unwrap();
+            let movement = San::from_ascii(san.as_bytes())
+                .unwrap()
+                .to_move(&position)
+                .unwrap();
+            let next = position.clone().play(&movement).unwrap();
+            classify_move(
+                &position,
+                &movement,
+                &next,
+                None,
+                MoveScore {
+                    before_cp,
+                    after_cp,
+                    second_best_cp: None,
+                    opponent_second_best_cp: None,
+                    best_uci: None,
+                    previous_class: None,
+                },
+            )
+        };
+
+        // 14. Be3 blocks the ...Bxd4+ check ray; the engine eval stays balanced at -0.7
+        // (+0.6 -> -0.7), so this positional error is a Mistake rather than a Blunder.
+        assert_eq!(
+            classify_fen(
+                "r1bq1rk1/pp2ppbp/2np1np1/8/3b4/2N5/PP2B1PP/R1BQ1RK1 w - - 0 14",
+                "Be3",
+                60,
+                -70
+            )
+            .class,
+            CLASS_MISTAKE
+        );
+
+        // Breaking the position beyond -2.5 is still a Blunder even if the EP drop is modest.
+        assert_eq!(
+            classify_fen(
+                "r1bq1rk1/pp2ppbp/2np1np1/8/3b4/2N5/PP2B1PP/R1BQ1RK1 w - - 0 14",
+                "Be3",
+                60,
+                -260
+            )
+            .class,
+            CLASS_BLUNDER
+        );
+
+        // 23. Re7 hangs the rook to ...Nxe7 / ...Bxe7, dropping the eval out of the
+        // balanced band (+2.5 -> -3.5, ep_loss ~0.30): a genuine Blunder.
+        assert_eq!(
+            classify_fen(
+                "5rk1/pp3ppp/2n5/2b5/8/8/PP3PPP/2B1R1K1 w - - 0 23",
+                "Re7",
+                250,
+                -350
+            )
+            .class,
+            CLASS_BLUNDER
+        );
     }
 
     #[test]
