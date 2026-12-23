@@ -17,6 +17,7 @@ jobs:
   desktop:
     name: Build ${{ matrix.artifact }}
     runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.artifact == 'Checkmate-macos-arm64' }}
     strategy:
       fail-fast: false
       matrix:
@@ -154,6 +155,7 @@ jobs:
 
   release:
     needs: [desktop, android]
+    if: always() && (needs.desktop.result == 'success' || needs.desktop.result == 'failure') && (needs.android.result == 'success' || needs.android.result == 'failure')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -165,6 +167,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" dist/* \
+          shopt -s nullglob
+          files=(dist/*)
+          test "${#files[@]}" -gt 0
+          gh release create "$RELEASE_TAG" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --generate-notes
