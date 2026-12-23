@@ -43,7 +43,10 @@ pub struct ReviewConfig {
     pub accuracy_scale: f64,
     pub accuracy_exponent: f64,
     pub accuracy_offset: f64,
-    pub accuracy_bonus: f64,
+    /// Balanced minimum per-move accuracy blended into the CAPS2 exponential.
+    pub accuracy_floor: f64,
+    /// Weight of the harmonic mean in game accuracy (the remainder is volatility-weighted).
+    pub harmonic_weight: f64,
     pub harmonic_floor: f64,
     pub volatility_window_divisor: usize,
     pub volatility_window_min: usize,
@@ -78,15 +81,16 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     miss_before_min: 55.0,
     miss_after_max: 50.0,
     accuracy_scale: 103.1668,
-    accuracy_exponent: 0.055,
+    accuracy_exponent: 0.032,
     accuracy_offset: 3.1668,
-    accuracy_bonus: 0.0,
+    accuracy_floor: 12.0,
+    harmonic_weight: 0.65,
     harmonic_floor: 0.01,
     volatility_window_divisor: 10,
     volatility_window_min: 2,
     volatility_window_max: 8,
     volatility_weight_min: 0.5,
-    volatility_weight_max: 12.0,
+    volatility_weight_max: 6.0,
     quick_nodes: 400_000,
     deep_nodes: 2_000_000,
     multipv: 2,
@@ -115,8 +119,13 @@ const _: () = assert!(
         && REVIEW_CONFIG.forced_check_max_legal_moves > 0
         && REVIEW_CONFIG.miss_min_loss > REVIEW_CONFIG.best_loss
         && REVIEW_CONFIG.miss_before_min > REVIEW_CONFIG.miss_after_max
-        && REVIEW_CONFIG.accuracy_scale > 0.0
+        && REVIEW_CONFIG.accuracy_scale > REVIEW_CONFIG.accuracy_offset
         && REVIEW_CONFIG.accuracy_exponent > 0.0
+        && REVIEW_CONFIG.accuracy_exponent <= 0.04
+        && REVIEW_CONFIG.accuracy_floor >= 0.0
+        && REVIEW_CONFIG.accuracy_floor < 50.0
+        && REVIEW_CONFIG.harmonic_weight > 0.0
+        && REVIEW_CONFIG.harmonic_weight <= 1.0
         && REVIEW_CONFIG.harmonic_floor > 0.0
         && REVIEW_CONFIG.volatility_window_divisor > 0
         && REVIEW_CONFIG.volatility_window_min > 0
@@ -188,14 +197,17 @@ pub fn move_loss(before_cp: i32, after_cp: i32, color: Color) -> MoveLoss {
     }
 }
 
+/// Chess.com CAPS2-style move accuracy, softened with a balanced floor so a couple of
+/// blunders in an otherwise strong game do not drag the whole game toward 0%.
 pub fn move_accuracy(win_loss: f64) -> f64 {
-    (REVIEW_CONFIG.accuracy_scale * (-REVIEW_CONFIG.accuracy_exponent * win_loss.max(0.0)).exp()
-        - REVIEW_CONFIG.accuracy_offset
-        + REVIEW_CONFIG.accuracy_bonus)
-        .clamp(0.0, 100.0)
+    let raw = REVIEW_CONFIG.accuracy_scale
+        * (-REVIEW_CONFIG.accuracy_exponent * win_loss.max(0.0)).exp()
+        - REVIEW_CONFIG.accuracy_offset;
+    let floor = REVIEW_CONFIG.accuracy_floor;
+    (floor + (1.0 - floor / 100.0) * raw).clamp(floor, 100.0)
 }
 
-/// Lichess game accuracy for one side: mean of the volatility-weighted and the harmonic mean.
+/// Game accuracy for one side: blend of the volatility-weighted mean and the harmonic mean.
 /// `wins`: White's win% for every position; `acc`: accuracy of move `i` (`wins[i] -> wins[i + 1]`).
 pub fn game_accuracy(
     wins: &[f64],
@@ -230,20 +242,24 @@ pub fn game_accuracy(
         inverse += 1.0 / accuracy.max(REVIEW_CONFIG.harmonic_floor);
         count += 1;
     }
-    (count > 0).then(|| 0.5 * (weighted / weights + count as f64 / inverse))
+    (count > 0).then(|| {
+        (1.0 - REVIEW_CONFIG.harmonic_weight) * (weighted / weights)
+            + REVIEW_CONFIG.harmonic_weight * (count as f64 / inverse)
+    })
 }
 
 /// Estimated game rating from accuracy, interpolated across Chess.com Game Review-style anchors.
 /// Note: real Chess.com Game Rating also accounts for both players' ratings and game length.
 pub fn estimated_rating(accuracy: f64) -> i32 {
-    const ANCHORS: [(f64, f64); 7] = [
+    const ANCHORS: [(f64, f64); 8] = [
         (50.0, 400.0),
-        (60.0, 800.0),
-        (70.0, 1200.0),
-        (80.0, 1700.0),
-        (90.0, 2300.0),
-        (95.0, 2700.0),
-        (100.0, 3000.0),
+        (60.0, 750.0),
+        (70.0, 1150.0),
+        (80.0, 1500.0),
+        (90.0, 2150.0),
+        (95.0, 2600.0),
+        (98.0, 2850.0),
+        (100.0, 3100.0),
     ];
     if !accuracy.is_finite() {
         return ANCHORS[0].1 as i32;
@@ -252,7 +268,7 @@ pub fn estimated_rating(accuracy: f64) -> i32 {
     let i = ANCHORS
         .iter()
         .position(|&(a, _)| accuracy <= a)
-        .unwrap_or(6)
+        .unwrap_or(ANCHORS.len() - 1)
         .max(1);
     let ((a0, r0), (a1, r1)) = (ANCHORS[i - 1], ANCHORS[i]);
     (r0 + (accuracy - a0) / (a1 - a0) * (r1 - r0)).round() as i32
@@ -774,14 +790,16 @@ mod tests {
 
     #[test]
     fn accuracy_formula_and_lichess_game_score() {
-        assert!(
-            (move_accuracy(4.0) - (103.1668 * (-0.055_f64 * 4.0).exp() - 3.1668)).abs() < 1e-10
-        );
+        let floor = REVIEW_CONFIG.accuracy_floor;
+        let expected = floor
+            + (1.0 - floor / 100.0)
+                * (103.1668 * (-0.032_f64 * 4.0).exp() - 3.1668);
+        assert!((move_accuracy(4.0) - expected).abs() < 1e-10);
         assert_eq!(move_accuracy(0.0), 100.0);
         assert!(move_accuracy(2.0) > move_accuracy(5.0));
         assert!(move_accuracy(5.0) > move_accuracy(10.0));
         assert!(move_accuracy(10.0) > move_accuracy(20.0));
-        assert_eq!(move_accuracy(200.0), 0.0);
+        assert_eq!(move_accuracy(200.0), floor);
         assert_eq!(game_accuracy(&[50.0], &[], true, true), None);
         assert_eq!(
             game_accuracy(&[50.0, 50.0], &[Some(100.0)], true, true),
@@ -800,10 +818,55 @@ mod tests {
     fn estimated_rating_interpolates_and_clamps() {
         assert_eq!(estimated_rating(0.0), 400);
         assert_eq!(estimated_rating(f64::NAN), 400);
-        assert_eq!(estimated_rating(70.0), 1200);
-        assert_eq!(estimated_rating(85.0), 2000);
-        assert_eq!(estimated_rating(95.0), 2700);
-        assert_eq!(estimated_rating(100.0), 3000);
+        assert_eq!(estimated_rating(50.0), 400);
+        assert_eq!(estimated_rating(70.0), 1150);
+        assert_eq!(estimated_rating(80.0), 1500);
+        assert_eq!(estimated_rating(85.0), 1825);
+        assert_eq!(estimated_rating(90.0), 2150);
+        assert_eq!(estimated_rating(98.0), 2850);
+        assert_eq!(estimated_rating(100.0), 3100);
+    }
+
+    #[test]
+    fn caps2_accuracy_and_estimated_rating_match_chesscom_bands() {
+        assert!((1450..=1600).contains(&estimated_rating(80.0)));
+        assert!((2000..=2300).contains(&estimated_rating(90.0)));
+        assert!(estimated_rating(98.0) >= 2800);
+
+        // 25-move win: 7 Book, 1 Great, 13 Best, 2 Excellent, 2 Blunder.
+        // The two blunders each cost ~60 win% points; Black's replies are quiet except
+        // for two own blunders that let White recover and win the game.
+        let mut white_losses = vec![0.0; 7]; // Book
+        white_losses.push(0.0); // Great
+        white_losses.extend(std::iter::repeat_n(0.2, 13)); // Best
+        white_losses.extend([1.0, 1.0]); // Excellent
+        white_losses.extend([0.0, 0.0]); // overwritten below with the two Blunders
+        white_losses[15] = 60.0;
+        white_losses[22] = 60.0;
+        assert_eq!(white_losses.len(), 25);
+        let mut black_losses = vec![0.3; 25];
+        black_losses[16] = 60.0;
+        black_losses[23] = 60.0;
+
+        let mut wins: Vec<f64> = vec![50.0];
+        let mut acc = Vec::with_capacity(50);
+        for i in 0..25 {
+            let white_loss = white_losses[i];
+            wins.push((wins[i * 2] - white_loss).max(1.0));
+            acc.push(Some(move_accuracy(white_loss)));
+            wins.push((wins[i * 2 + 1] + black_losses[i]).min(99.0));
+            acc.push(Some(move_accuracy(black_losses[i])));
+        }
+        let accuracy = game_accuracy(&wins, &acc, true, true).unwrap();
+        assert!(
+            (78.0..=84.0).contains(&accuracy),
+            "expected ~78-84% accuracy, got {accuracy:.2}"
+        );
+        let rating = estimated_rating(accuracy);
+        assert!(
+            (1400..=1550).contains(&rating),
+            "expected 1400-1550 ELO for a ~1468 ELO win, got {rating} (accuracy {accuracy:.2})"
+        );
     }
 
     #[test]
@@ -1241,7 +1304,7 @@ mod tests {
         let white_acc = game_accuracy(&wins, &acc, true, true).unwrap();
         let black_acc = game_accuracy(&wins, &acc, true, false).unwrap();
         assert!(white_acc > black_acc);
-        assert!(white_acc > 90.0 && black_acc > 75.0 && black_acc < 90.0);
+        assert!(white_acc > 90.0 && black_acc > 75.0 && black_acc < 99.0);
     }
 
     #[test]
