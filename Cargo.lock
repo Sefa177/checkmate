@@ -664,9 +664,10 @@ dependencies = [
 
 [[package]]
 name = "checkmate"
-version = "2.3.6"
+version = "2.4.0"
 dependencies = [
  "eframe",
+ "image",
  "pgn-reader",
  "rfd 0.15.4",
  "robius-file-picker",

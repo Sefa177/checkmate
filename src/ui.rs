@@ -9,8 +9,8 @@ use crate::{
     pgn,
 };
 use eframe::egui::{
-    self, Align2, Color32, Context, FontId, Key, Pos2, Rect, RichText, Sense, Shape,
-    Stroke, Theme, Ui, Vec2,
+    self, Align2, Color32, Context, FontId, Key, Pos2, Rect, RichText, Sense, Stroke,
+    TextureHandle, Theme, Ui, Vec2,
 };
 use shakmaty::{san::SanPlus, uci::UciMove, CastlingMode, Color, Piece, Position, Role, Square};
 #[cfg(target_os = "android")]
@@ -95,7 +95,62 @@ impl Mode {
     }
 }
 
+struct PieceTextures {
+    white: [TextureHandle; 6],
+    black: [TextureHandle; 6],
+}
+
+impl PieceTextures {
+    fn load(ctx: &Context) -> Self {
+        fn texture(ctx: &Context, name: &str, bytes: &[u8]) -> TextureHandle {
+            let decoded = image::load_from_memory(bytes).expect("valid embedded piece PNG");
+            let rgba = decoded.to_rgba8();
+            let (width, height) = rgba.dimensions();
+            let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                [width as usize, height as usize],
+                rgba.as_raw(),
+            );
+            ctx.load_texture(name, color_image, egui::TextureOptions::LINEAR)
+        }
+
+        macro_rules! family {
+            ($prefix:literal) => {{
+                let files: [(&str, &[u8]); 6] = [
+                    ("King", include_bytes!(concat!("../assets/pieces/", $prefix, "K.png"))),
+                    ("Queen", include_bytes!(concat!("../assets/pieces/", $prefix, "Q.png"))),
+                    ("Rook", include_bytes!(concat!("../assets/pieces/", $prefix, "R.png"))),
+                    ("Bishop", include_bytes!(concat!("../assets/pieces/", $prefix, "B.png"))),
+                    ("Knight", include_bytes!(concat!("../assets/pieces/", $prefix, "N.png"))),
+                    ("Pawn", include_bytes!(concat!("../assets/pieces/", $prefix, "P.png"))),
+                ];
+                files.map(|(name, bytes)| texture(ctx, &format!("{}{name}", $prefix), bytes))
+            }};
+        }
+
+        Self {
+            white: family!("w"),
+            black: family!("b"),
+        }
+    }
+
+    fn get(&self, piece: Piece) -> &TextureHandle {
+        let index = match piece.role {
+            Role::King => 0,
+            Role::Queen => 1,
+            Role::Rook => 2,
+            Role::Bishop => 3,
+            Role::Knight => 4,
+            Role::Pawn => 5,
+        };
+        match piece.color {
+            Color::White => &self.white[index],
+            Color::Black => &self.black[index],
+        }
+    }
+}
+
 pub struct CheckmateApp {
+    pieces: PieceTextures,
     engine: EngineWorker,
     engine_name: String,
     engine_ready: bool,
@@ -147,6 +202,7 @@ impl CheckmateApp {
         #[cfg(target_os = "android")]
         let (picker_tx, picker_rx) = mpsc::channel();
         let mut app = Self {
+            pieces: PieceTextures::load(&cc.egui_ctx),
             engine,
             engine_name: "Loading Stockfish…".into(),
             engine_ready: false,
@@ -191,7 +247,7 @@ impl CheckmateApp {
             #[cfg(target_os = "android")]
             picker_rx,
         };
-        let mut fonts = egui::FontDefinitions::empty();
+        let mut fonts = egui::FontDefinitions::default();
         fonts.font_data.insert(
             "DejaVuSans".to_owned(),
             egui::FontData::from_static(include_bytes!("../assets/DejaVuSans.ttf")),
@@ -1311,7 +1367,7 @@ impl CheckmateApp {
             }
             if let Some(piece) = board.piece_at(square_pos) {
                 if !(self.board_drag && response.dragged() && self.selected == Some(square_pos)) {
-                    draw_piece(&painter, rect.center(), square * 0.78, piece);
+                    draw_piece(&painter, rect, &self.pieces, piece);
                 }
             }
         }
@@ -1379,13 +1435,14 @@ impl CheckmateApp {
         if self.board_drag && response.dragged() {
             if let (Some(from), Some(pointer)) = (self.selected, ctx.pointer_latest_pos()) {
                 if let Some(piece) = board.piece_at(from) {
+                    let drag_rect = Rect::from_center_size(pointer, Vec2::splat(square));
                     draw_piece(
                         &ctx.layer_painter(egui::LayerId::new(
                             egui::Order::Foreground,
                             egui::Id::new("drag-piece"),
                         )),
-                        pointer,
-                        square * 0.78,
+                        drag_rect,
+                        &self.pieces,
                         piece,
                     );
                 }
@@ -1634,155 +1691,14 @@ fn label(class: usize) -> (usize, &'static str, &'static str, Color32) {
         .unwrap_or(LABELS[2])
 }
 
-fn draw_piece(painter: &egui::Painter, center: Pos2, size: f32, piece: Piece) {
-    let offset = Vec2::splat(size * 0.035);
-    draw_piece_shape(painter, center + offset, size, piece, true);
-    draw_piece_shape(painter, center, size, piece, false);
-}
-
-fn draw_piece_shape(
-    painter: &egui::Painter,
-    center: Pos2,
-    size: f32,
-    piece: Piece,
-    shadow_pass: bool,
-) {
-    let white = piece.color == Color::White;
-    let (fill, edge) = if shadow_pass {
-        let shade = Color32::from_black_alpha(80);
-        (shade, shade)
-    } else if white {
-        (Color32::from_rgb(255, 252, 242), Color32::from_rgb(12, 12, 14))
-    } else {
-        (Color32::from_rgb(22, 23, 28), Color32::from_rgb(250, 244, 228))
-    };
-    let stroke = Stroke::new((size * 0.065).max(1.8), edge);
-    let unit = size * 0.48;
-    let point = |x: f32, y: f32| center + Vec2::new(x * unit, y * unit);
-    let base = |painter: &egui::Painter| {
-        painter.add(Shape::convex_polygon(
-            vec![
-                point(-0.58, 0.52),
-                point(0.58, 0.52),
-                point(0.72, 0.72),
-                point(-0.72, 0.72),
-            ],
-            fill,
-            stroke,
-        ));
-    };
-    match piece.role {
-        Role::Pawn => {
-            base(painter);
-            painter.add(Shape::convex_polygon(
-                vec![
-                    point(-0.22, 0.5),
-                    point(0.22, 0.5),
-                    point(0.12, 0.02),
-                    point(-0.12, 0.02),
-                ],
-                fill,
-                stroke,
-            ));
-            painter.circle_filled(point(0.0, -0.22), unit * 0.28, fill);
-            painter.circle_stroke(point(0.0, -0.22), unit * 0.28, stroke);
-        }
-        Role::Rook => {
-            base(painter);
-            painter.rect(
-                Rect::from_min_max(point(-0.42, -0.08), point(0.42, 0.5)),
-                1.0,
-                fill,
-                stroke,
-            );
-            for x in [-0.42_f32, -0.14, 0.14] {
-                painter.rect(
-                    Rect::from_min_max(point(x, -0.42), point(x + 0.28, -0.06)),
-                    0.0,
-                    fill,
-                    stroke,
-                );
-            }
-        }
-        Role::Knight => {
-            let facing = if white { 1.0 } else { -1.0 };
-            let horse = |x: f32, y: f32| point(x * facing, y);
-            base(painter);
-            painter.add(Shape::convex_polygon(
-                vec![
-                    horse(-0.4, 0.5),
-                    horse(0.28, 0.5),
-                    horse(0.12, 0.16),
-                    horse(0.46, -0.02),
-                    horse(0.2, -0.16),
-                    horse(0.5, -0.34),
-                    horse(0.16, -0.2),
-                    horse(0.08, -0.55),
-                    horse(-0.1, -0.18),
-                    horse(-0.34, -0.36),
-                    horse(-0.16, 0.08),
-                    horse(-0.42, 0.24),
-                ],
-                fill,
-                stroke,
-            ));
-            painter.circle_filled(horse(0.18, -0.08), unit * 0.055, edge);
-        }
-        Role::Bishop => {
-            base(painter);
-            painter.add(Shape::convex_polygon(
-                vec![
-                    point(-0.32, 0.5),
-                    point(0.32, 0.5),
-                    point(0.14, -0.12),
-                    point(0.0, -0.5),
-                    point(-0.14, -0.12),
-                ],
-                fill,
-                stroke,
-            ));
-            painter.line_segment([point(0.0, -0.34), point(0.0, 0.02)], stroke);
-            painter.circle_filled(point(0.0, -0.58), unit * 0.12, fill);
-            painter.circle_stroke(point(0.0, -0.58), unit * 0.12, stroke);
-        }
-        Role::Queen => {
-            base(painter);
-            painter.add(Shape::convex_polygon(
-                vec![
-                    point(-0.38, 0.5),
-                    point(0.38, 0.5),
-                    point(0.26, -0.02),
-                    point(-0.26, -0.02),
-                ],
-                fill,
-                stroke,
-            ));
-            for x in [-0.34_f32, 0.0, 0.34] {
-                painter.circle_filled(point(x, -0.28), unit * 0.13, fill);
-                painter.circle_stroke(point(x, -0.28), unit * 0.13, stroke);
-            }
-            for x in [-0.18_f32, 0.18] {
-                painter.circle_filled(point(x, -0.1), unit * 0.07, fill);
-                painter.circle_stroke(point(x, -0.1), unit * 0.07, stroke);
-            }
-        }
-        Role::King => {
-            base(painter);
-            painter.add(Shape::convex_polygon(
-                vec![
-                    point(-0.36, 0.5),
-                    point(0.36, 0.5),
-                    point(0.22, -0.02),
-                    point(-0.22, -0.02),
-                ],
-                fill,
-                stroke,
-            ));
-            let cross = Stroke::new((size * 0.075).max(2.0), edge);
-            painter.line_segment([point(0.0, -0.62), point(0.0, -0.16)], cross);
-            painter.line_segment([point(-0.16, -0.48), point(0.16, -0.48)], cross);
-        }
-    }
+fn draw_piece(painter: &egui::Painter, rect: Rect, pieces: &PieceTextures, piece: Piece) {
+    let target = rect.shrink(rect.width() * 0.08);
+    painter.image(
+        pieces.get(piece).id(),
+        target,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
 }
 
 fn square_center(
