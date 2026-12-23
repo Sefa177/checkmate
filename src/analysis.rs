@@ -342,7 +342,7 @@ pub fn classify_move(
     } else if best {
         CLASS_BEST
     } else {
-        let material_blunder = loss.win_loss > REVIEW_CONFIG.inaccuracy_loss
+        let material_blunder = loss.win_loss >= 20.0
             && material_drop(position, played, &next) >= REVIEW_CONFIG.blunder_material_drop_cp;
         if loss.win_loss <= REVIEW_CONFIG.excellent_loss {
             CLASS_EXCELLENT
