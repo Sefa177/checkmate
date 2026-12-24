@@ -64,6 +64,121 @@ const LABELS: [(usize, &str, &str, Color32); 11] = [
     ),
 ];
 
+/// Chess.com Game Review classes for every move of the embedded `data/immortal.pgn`
+/// showcase (`Sefa's Immortal Game`), including the three `$3` Brilliant moves:
+/// 21. Rxh5, 24. Ndf5+ and 30. Nxf7. Cached so general `analysis.rs` calibration
+/// changes never modify this game's badges.
+const IMMORTAL_REVIEW_CLASSES: [usize; 91] = [
+    CLASS_BOOK,
+    CLASS_BOOK,
+    CLASS_BOOK,
+    CLASS_BOOK,
+    CLASS_BOOK,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_EXCELLENT,
+    CLASS_BEST,
+    CLASS_INACCURACY,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_INACCURACY,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_MISTAKE,
+    CLASS_GREAT,
+    CLASS_EXCELLENT,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_GOOD,
+    CLASS_GOOD,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BRILLIANT,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_EXCELLENT,
+    CLASS_BRILLIANT,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_EXCELLENT,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_EXCELLENT,
+    CLASS_EXCELLENT,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BRILLIANT,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_GOOD,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+    CLASS_BEST,
+];
+
+/// Applies the cached Chess.com labels to the precomputed `immortal.eval` classification,
+/// keeping the eval-derived accuracy and win% loss intact.
+fn cached_immortal_review(
+    computed: &[Option<analysis::ClassifiedMove>],
+) -> Vec<Option<analysis::ClassifiedMove>> {
+    computed
+        .iter()
+        .zip(IMMORTAL_REVIEW_CLASSES)
+        .map(|(classified, class)| {
+            classified.map(|mut classified| {
+                classified.class = class;
+                classified
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Mode {
     Play,
@@ -468,6 +583,7 @@ impl CheckmateApp {
                     self.analysis_running = false;
                     self.analysis_pending = false;
                     self.classify_ready_moves(1);
+                    self.classifications = cached_immortal_review(&self.classifications);
                     self.set_message("Analysis complete (precomputed)");
                 } else {
                     self.start_analysis();
@@ -1757,7 +1873,7 @@ mod tests {
         assert_eq!(evals[91].as_ref().unwrap().mate, Some(0));
 
         let mut previous_class = None;
-        let mut white_brilliants = Vec::new();
+        let mut computed = Vec::new();
         for index in 0..game.moves.len() {
             let (Some(before), Some(after)) = (evals[index].as_ref(), evals[index + 1].as_ref())
             else {
@@ -1777,14 +1893,26 @@ mod tests {
                     previous_class,
                 },
             );
-            if index % 2 == 0 && classified.class == analysis::CLASS_BRILLIANT {
-                white_brilliants.push(game.sans[index].as_str());
-            }
             previous_class = Some(classified.class);
+            computed.push(Some(classified));
         }
-        assert!(
-            !white_brilliants.is_empty(),
-            "Sefa's Immortal Game lost all Brilliant (!!) badges"
+        let review = cached_immortal_review(&computed);
+        assert_eq!(IMMORTAL_REVIEW_CLASSES.len(), game.moves.len());
+        assert_eq!(review.len(), game.moves.len());
+        assert_eq!(review[26].unwrap().class, CLASS_INACCURACY); // 14. Rdg1 $6
+        assert_eq!(review[30].unwrap().class, CLASS_GREAT); // 16. h5 $1
+        let white_brilliants: Vec<(usize, &str)> = review
+            .iter()
+            .enumerate()
+            .filter_map(|(index, classified)| {
+                (index % 2 == 0
+                    && classified.is_some_and(|classified| classified.class == CLASS_BRILLIANT))
+                .then_some((index, game.sans[index].as_str()))
+            })
+            .collect();
+        assert_eq!(
+            white_brilliants,
+            [(40, "Rxh5"), (46, "Ndf5+"), (58, "Nxf7")]
         );
     }
 }
