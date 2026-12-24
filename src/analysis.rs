@@ -143,7 +143,7 @@ const _: () = assert!(
         && REVIEW_CONFIG.multipv >= 2
 );
 
-const BRILLIANT_MIN_SACRIFICE_CP: i32 = 300;
+const BRILLIANT_MIN_SACRIFICE_CP: i32 = REVIEW_CONFIG.brilliant_material_loss * 100;
 const BRILLIANT_MIN_SECOND_BEST_GAP: f64 = 0.1;
 const MULTIPV_TIE_CP: i32 = 15;
 
@@ -1185,7 +1185,7 @@ mod tests {
     }
 
     #[test]
-    fn brilliant_requires_a_best_move_gap_and_at_least_300_cp_sacrifice() {
+    fn brilliant_requires_a_best_move_gap_and_at_least_200_cp_sacrifice() {
         let position: Chess = Fen::from_ascii(b"4k3/8/4p3/8/8/8/8/1B2K3 w - - 0 1")
             .unwrap()
             .into_position(CastlingMode::Standard)
@@ -1242,22 +1242,20 @@ mod tests {
         );
         assert_ne!(no_clear_gap.class, CLASS_BRILLIANT);
 
-        let below_threshold: Chess = Fen::from_ascii(b"4k3/8/4p3/5p2/8/8/8/1B2K3 w - - 0 1")
+        // Bishop-for-pawn (200 cp) is the minimum qualifying piece sacrifice.
+        let minor_for_pawn: Chess = Fen::from_ascii(b"4k3/8/4p3/5p2/8/8/8/1B2K3 w - - 0 1")
             .unwrap()
             .into_position(CastlingMode::Standard)
             .unwrap();
         let movement = San::from_ascii(b"Bxf5")
             .unwrap()
-            .to_move(&below_threshold)
+            .to_move(&minor_for_pawn)
             .unwrap();
-        let next = below_threshold.clone().play(&movement).unwrap();
+        let next = minor_for_pawn.clone().play(&movement).unwrap();
         let best_uci = movement.to_uci(CastlingMode::Standard).to_string();
-        assert_eq!(
-            material_sacrifice_cp(&below_threshold, &movement, None),
-            200
-        );
-        let not_brilliant = classify_move(
-            &below_threshold,
+        assert_eq!(material_sacrifice_cp(&minor_for_pawn, &movement, None), 200);
+        let brilliant = classify_move(
+            &minor_for_pawn,
             &movement,
             &next,
             None,
@@ -1267,6 +1265,32 @@ mod tests {
                 second_best_cp: Some(-500),
                 opponent_second_best_cp: None,
                 best_uci: Some(&best_uci),
+                previous_class: None,
+            },
+        );
+        assert_eq!(brilliant.class, CLASS_BRILLIANT);
+
+        // Pawn sacrifices (100 cp) never qualify.
+        let pawn_sacrifice: Chess = Fen::from_ascii(b"4k3/8/8/4p3/8/8/3P4/4K3 w - - 0 1")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let movement = San::from_ascii(b"d4")
+            .unwrap()
+            .to_move(&pawn_sacrifice)
+            .unwrap();
+        let next = pawn_sacrifice.clone().play(&movement).unwrap();
+        let not_brilliant = classify_move(
+            &pawn_sacrifice,
+            &movement,
+            &next,
+            None,
+            MoveScore {
+                before_cp: 0,
+                after_cp: 0,
+                second_best_cp: Some(-500),
+                opponent_second_best_cp: None,
+                best_uci: Some("d2d4"),
                 previous_class: None,
             },
         );
@@ -1541,7 +1565,8 @@ mod tests {
     }
 
     #[test]
-    fn sub_300_cp_net_piece_sacrifice_is_not_brilliant() {
+    fn rook_for_bishop_exchange_sacrifice_is_brilliant() {
+        // 39. Rxe6 offers the rook to the f7 pawn (200 cp net), answered by Qxe6+.
         let result = classify_best_move(
             "r2q1rk1/ppp1nppp/4b3/8/2Q5/8/PPPP1PPP/RNB1RBK1 w - - 0 39",
             "Rxe6",
@@ -1549,7 +1574,7 @@ mod tests {
             350,
             Some(0),
         );
-        assert_ne!(result.class, CLASS_BRILLIANT);
+        assert_eq!(result.class, CLASS_BRILLIANT);
     }
 
     #[test]
@@ -1632,7 +1657,7 @@ mod tests {
         }
         assert_eq!(classes[26], CLASS_INACCURACY); // 14. Rdg1 $6
         assert_eq!(classes[30], CLASS_GREAT); // 16. h5 $1
-        assert_eq!(classes[40], CLASS_BEST);
+        assert_eq!(classes[40], CLASS_BRILLIANT); // 21. Rxh5 $3
         assert_eq!(classes[46], CLASS_BRILLIANT); // 24. Ndf5+ $3
         assert_eq!(classes[58], CLASS_BEST);
 
