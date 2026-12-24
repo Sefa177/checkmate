@@ -144,7 +144,7 @@ const _: () = assert!(
 );
 
 const BRILLIANT_MIN_SACRIFICE_CP: i32 = 300;
-const BRILLIANT_MIN_SECOND_BEST_GAP: f64 = 15.0;
+const BRILLIANT_MIN_SECOND_BEST_GAP: f64 = 0.1;
 const MULTIPV_TIE_CP: i32 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1234,7 +1234,7 @@ mod tests {
             MoveScore {
                 before_cp: 0,
                 after_cp: 0,
-                second_best_cp: Some(-10),
+                second_best_cp: Some(-1),
                 opponent_second_best_cp: None,
                 best_uci: Some(&best_uci),
                 previous_class: None,
@@ -1633,7 +1633,7 @@ mod tests {
         assert_eq!(classes[26], CLASS_INACCURACY); // 14. Rdg1 $6
         assert_eq!(classes[30], CLASS_GREAT); // 16. h5 $1
         assert_eq!(classes[40], CLASS_BEST);
-        assert_eq!(classes[46], CLASS_BEST);
+        assert_eq!(classes[46], CLASS_BRILLIANT); // 24. Ndf5+ $3
         assert_eq!(classes[58], CLASS_BEST);
 
         let wins: Vec<f64> = evals.iter().map(|&(cp, _, _)| win_pct(f64::from(cp))).collect();

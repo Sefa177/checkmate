@@ -1755,5 +1755,36 @@ mod tests {
         assert_eq!(evals[0].as_ref().unwrap().cp, 24);
         assert_eq!(evals[0].as_ref().unwrap().best.as_deref(), Some("d2d4"));
         assert_eq!(evals[91].as_ref().unwrap().mate, Some(0));
+
+        let mut previous_class = None;
+        let mut white_brilliants = Vec::new();
+        for index in 0..game.moves.len() {
+            let (Some(before), Some(after)) = (evals[index].as_ref(), evals[index + 1].as_ref())
+            else {
+                break;
+            };
+            let classified = analysis::classify_move(
+                &game.positions[index],
+                &game.moves[index],
+                &game.positions[index + 1],
+                index.checked_sub(1).map(|previous| &game.moves[previous]),
+                analysis::MoveScore {
+                    before_cp: before.cp,
+                    after_cp: after.cp,
+                    second_best_cp: before.second_cp,
+                    opponent_second_best_cp: after.second_cp,
+                    best_uci: before.best.as_deref(),
+                    previous_class,
+                },
+            );
+            if index % 2 == 0 && classified.class == analysis::CLASS_BRILLIANT {
+                white_brilliants.push(game.sans[index].as_str());
+            }
+            previous_class = Some(classified.class);
+        }
+        assert!(
+            !white_brilliants.is_empty(),
+            "Sefa's Immortal Game lost all Brilliant (!!) badges"
+        );
     }
 }
