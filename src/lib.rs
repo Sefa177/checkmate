@@ -1,6 +1,7 @@
 pub mod analysis;
 pub mod board;
 pub mod engine;
+pub mod nn_classifier;
 pub mod pgn;
 pub mod ui;
 

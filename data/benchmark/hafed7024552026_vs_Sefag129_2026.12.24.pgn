@@ -1,0 +1,38 @@
+[Event "Live Chess"]
+[Site "Chess.com"]
+[Date "2026.12.24"]
+[Round "?"]
+[White "hafed7024552026"]
+[Black "Sefag129"]
+[Result "1-0"]
+[TimeControl "600"]
+[WhiteElo "1484"]
+[BlackElo "1465"]
+[Termination "hafed7024552026 won by checkmate"]
+[ECO "C20"]
+[EndTime "16:39:13 GMT+0000"]
+[Link "https://www.chess.com/game/190675653166"]
+
+1. e4 {[%clk 0:09:57.7][%timestamp 23]} 1... e5 {[%clk 0:09:58.8][%timestamp
+12]} 2. d3 {[%clk 0:09:54.7][%timestamp 30]} 2... Nc6 {[%clk 0:09:56][%timestamp
+28]} 3. h4 {[%clk 0:09:49][%timestamp 57]} 3... Nf6 {[%clk 0:09:54.8][%timestamp
+12]} 4. Bg5 {[%clk 0:09:47.3][%timestamp 17]} 4... Bc5 {[%clk
+0:09:52][%timestamp 28]} 5. c3 {[%clk 0:09:41.8][%timestamp 55]} 5... d6 {[%clk
+0:09:47][%timestamp 50]} 6. a4 {[%clk 0:09:38.2][%timestamp 36]} 6... h6 {[%clk
+0:09:27.4][%timestamp 196]} 7. Bxf6 {[%clk 0:09:35.8][%timestamp 24]} 7... Qxf6
+{[%clk 0:09:27.3][%timestamp 1]} 8. Qe2 {[%clk 0:09:32][%timestamp 38]} 8... Bg4
+{[%clk 0:09:22.2][%timestamp 51]} 9. Nf3 {[%clk 0:09:27.5][%timestamp 45]} 9...
+O-O-O {[%clk 0:09:17.3][%timestamp 49]} 10. b4 {[%clk 0:09:23.8][%timestamp 37]}
+10... Bxf3 {[%clk 0:09:14.1][%timestamp 32]} 11. gxf3 {[%clk
+0:09:21.8][%timestamp 20]} 11... Bb6 {[%clk 0:09:11.9][%timestamp 22]} 12. a5
+{[%clk 0:09:19.8][%timestamp 20]} 12... Bxf2+ {[%clk 0:09:08.4][%timestamp 35]}
+13. Qxf2 {[%clk 0:09:17.3][%timestamp 25]} 13... d5 {[%clk 0:09:05.9][%timestamp
+25]} 14. b5 {[%clk 0:09:11.5][%timestamp 58]} 14... Ne7 {[%clk
+0:08:59.6][%timestamp 63]} 15. a6 {[%clk 0:09:07.5][%timestamp 40]} 15... Kb8
+{[%clk 0:08:51][%timestamp 86]} 16. axb7 {[%clk 0:09:04.1][%timestamp 34]} 16...
+Kxb7 {[%clk 0:08:50.2][%timestamp 8]} 17. Qxa7+ {[%clk 0:09:01.1][%timestamp
+30]} 17... Kc8 {[%clk 0:08:48.8][%timestamp 14]} 18. Bh3+ {[%clk
+0:08:52.8][%timestamp 83]} 18... Rd7 {[%clk 0:08:34.5][%timestamp 143]} 19. Qa8#
+{[%clk 0:08:50.4][%timestamp 24][%c_effect
+e1;square;e1;type;Winner;animated;true;keyPressed;undefined;persistent;true,c8;square;c8;type;CheckmateBlack;animated;true;keyPressed;undefined;persistent;true]}
+1-0

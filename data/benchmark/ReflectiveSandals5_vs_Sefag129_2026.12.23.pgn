@@ -1,0 +1,67 @@
+[Event "Live Chess"]
+[Site "Chess.com"]
+[Date "2026.12.23"]
+[Round "?"]
+[White "ReflectiveSandals5"]
+[Black "Sefag129"]
+[Result "0-1"]
+[TimeControl "600"]
+[WhiteElo "1309"]
+[BlackElo "1477"]
+[Termination "Sefag129 won on time"]
+[Link "https://www.chess.com/game/190580934128"]
+
+1. d4 {[%clk 0:09:51.7][%timestamp 83]} 1... e5 {[%clk 0:09:55.9][%timestamp
+41]} 2. Nf3 {[%clk 0:09:43.2][%timestamp 85]} 2... Nc6 {[%clk
+0:09:52.9][%timestamp 30]} 3. e4 {[%clk 0:09:33.5][%timestamp 97]} 3... exd4
+{[%clk 0:09:49.6][%timestamp 33]} 4. Nxd4 {[%clk 0:09:20.4][%timestamp 131]}
+4... Nxd4 {[%clk 0:09:47.6][%timestamp 20]} 5. Qxd4 {[%clk 0:09:15.6][%timestamp
+48]} 5... Nf6 {[%clk 0:09:42.1][%timestamp 55]} 6. Bg5 {[%clk
+0:07:55.7][%timestamp 799]} 6... Qe7 {[%clk 0:08:45.6][%timestamp 565]} 7. Nc3
+{[%clk 0:07:34.7][%timestamp 210]} 7... Qc5 {[%clk 0:08:25.2][%timestamp 204]}
+8. Bxf6 {[%clk 0:07:12][%timestamp 227]} 8... gxf6 {[%clk 0:08:18.6][%timestamp
+66]} 9. Qxf6 {[%clk 0:07:05.7][%timestamp 63]} 9... Rg8 {[%clk
+0:07:46.3][%timestamp 323]} 10. O-O-O {[%clk 0:06:45.2][%timestamp 205]} 10...
+Bg7 {[%clk 0:07:40.4][%timestamp 59]} 11. Qh4 {[%clk 0:05:54.9][%timestamp 503]}
+11... Bxc3 {[%clk 0:07:34.8][%timestamp 56]} 12. bxc3 {[%clk
+0:05:45.5][%timestamp 94]} 12... Qxc3 {[%clk 0:07:33.6][%timestamp 12]} 13. Rd3
+{[%clk 0:05:33.3][%timestamp 122]} 13... Qa1+ {[%clk 0:07:30.5][%timestamp 31]}
+14. Kd2 {[%clk 0:05:22.2][%timestamp 111]} 14... Qxa2 {[%clk
+0:07:28.4][%timestamp 21]} 15. Qxh7 {[%clk 0:05:12.7][%timestamp 95]} 15... Qa5+
+{[%clk 0:07:24.4][%timestamp 40]} 16. c3 {[%clk 0:04:44.8][%timestamp 279]}
+16... Qa2+ {[%clk 0:07:18.1][%timestamp 63]} 17. Ke3 {[%clk
+0:04:40.1][%timestamp 47]} 17... f6 {[%clk 0:07:14.9][%timestamp 32]} 18. Qxg8+
+{[%clk 0:04:37.8][%timestamp 23]} 18... Qxg8 {[%clk 0:07:12.9][%timestamp 20]}
+19. g3 {[%clk 0:04:16.8][%timestamp 210]} 19... d6 {[%clk 0:07:05.4][%timestamp
+75]} 20. Rd5 {[%clk 0:04:05.8][%timestamp 110]} 20... Bg4 {[%clk
+0:07:00][%timestamp 54]} 21. Bc4 {[%clk 0:03:44.6][%timestamp 212]} 21... Qxd5
+{[%clk 0:06:48.7][%timestamp 113]} 22. exd5 {[%clk 0:03:40.6][%timestamp 40]}
+22... O-O-O {[%clk 0:06:46][%timestamp 27]} 23. h3 {[%clk 0:03:32.3][%timestamp
+83]} 23... Re8+ {[%clk 0:06:42.1][%timestamp 39]} 24. Kf4 {[%clk
+0:03:24.8][%timestamp 75]} 24... Bh5 {[%clk 0:06:37.6][%timestamp 45]} 25. Bb5
+{[%clk 0:03:19.1][%timestamp 57]} 25... Re5 {[%clk 0:05:59.3][%timestamp 383]}
+26. g4 {[%clk 0:03:04.3][%timestamp 148]} 26... Bg6 {[%clk 0:05:55.9][%timestamp
+34]} 27. h4 {[%clk 0:02:35.9][%timestamp 284]} 27... Re4+ {[%clk
+0:05:54.1][%timestamp 18]} 28. Kf3 {[%clk 0:02:24.5][%timestamp 114]} 28... f5
+{[%clk 0:05:45.7][%timestamp 84]} 29. g5 {[%clk 0:02:10.5][%timestamp 140]}
+29... Bh5+ {[%clk 0:05:42.9][%timestamp 28]} 30. Kg3 {[%clk
+0:01:53.8][%timestamp 167]} 30... Rg4+ {[%clk 0:05:41.6][%timestamp 13]} 31. Kf3
+{[%clk 0:01:42.9][%timestamp 109]} 31... Rg1+ {[%clk 0:05:40.2][%timestamp 14]}
+32. Kf4 {[%clk 0:01:19.5][%timestamp 234]} 32... Rxh1 {[%clk
+0:05:34.5][%timestamp 57]} 33. Kxf5 {[%clk 0:01:15.1][%timestamp 44]} 33... Rxh4
+{[%clk 0:05:33.3][%timestamp 12]} 34. g6 {[%clk 0:01:09][%timestamp 61]} 34...
+Kd8 {[%clk 0:05:22.1][%timestamp 112]} 35. Kf6 {[%clk 0:00:49.1][%timestamp
+199]} 35... Rg4 {[%clk 0:05:10.7][%timestamp 114]} 36. Be2 {[%clk
+0:00:37.4][%timestamp 117]} 36... Rxg6+ {[%clk 0:05:08.5][%timestamp 22]} 37.
+Kf5 {[%clk 0:00:25.3][%timestamp 121]} 37... Rh6 {[%clk 0:05:03.4][%timestamp
+51]} 38. Kg5 {[%clk 0:00:18.4][%timestamp 69]} 38... Rh8 {[%clk
+0:04:57.1][%timestamp 63]} 39. Bxh5 {[%clk 0:00:14.9][%timestamp 35]} 39...
+Rxh5+ {[%clk 0:04:57][%timestamp 1]} 40. Kxh5 {[%clk 0:00:13.8][%timestamp 11]}
+40... c5 {[%clk 0:04:55.9][%timestamp 11]} 41. dxc6 {[%clk 0:00:07.6][%timestamp
+62]} 41... bxc6 {[%clk 0:04:55.8][%timestamp 1]} 42. f3 {[%clk
+0:00:04.2][%timestamp 34]} 42... Kd7 {[%clk 0:04:55.2][%timestamp 6]} 43. f4
+{[%clk 0:00:02.9][%timestamp 13]} 43... Ke6 {[%clk 0:04:55.1][%timestamp 1]} 44.
+c4 {[%clk 0:00:01.3][%timestamp 16]} 44... Kf5 {[%clk 0:04:53.8][%timestamp
+13][%c_effect
+f5;square;f5;type;Winner;animated;true;keyPressed;undefined;persistent;true,h5;square;h5;type;TimeoutWhite;animated;true;keyPressed;undefined;persistent;true]}
+0-1

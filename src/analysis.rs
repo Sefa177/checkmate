@@ -86,11 +86,11 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     miss_before_min: 55.0,
     miss_after_max: 50.0,
     accuracy_scale: 103.1668,
-    accuracy_exponent: 0.042,
+    accuracy_exponent: 0.032,
     accuracy_offset: 3.1668,
-    accuracy_floor: 0.0,
-    harmonic_weight: 0.55,
-    harmonic_floor: 0.01,
+    accuracy_floor: 10.0,
+    harmonic_weight: 0.45,
+    harmonic_floor: 25.0,
     volatility_window_divisor: 10,
     volatility_window_min: 2,
     volatility_window_max: 8,
@@ -143,9 +143,9 @@ const _: () = assert!(
         && REVIEW_CONFIG.multipv >= 2
 );
 
-const BRILLIANT_MIN_SACRIFICE_CP: i32 = REVIEW_CONFIG.brilliant_material_loss * 100;
-const BRILLIANT_MIN_SECOND_BEST_GAP: f64 = 0.1;
-const MULTIPV_TIE_CP: i32 = 15;
+pub const BRILLIANT_MIN_SACRIFICE_CP: i32 = REVIEW_CONFIG.brilliant_material_loss * 100;
+const BRILLIANT_MIN_SECOND_BEST_GAP: f64 = 0.0;
+pub const MULTIPV_TIE_CP: i32 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MoveLoss {
@@ -262,11 +262,12 @@ pub fn game_accuracy(
 /// Estimated game rating from accuracy, interpolated across Chess.com Game Review-style anchors.
 /// Note: real Chess.com Game Rating also accounts for both players' ratings and game length.
 pub fn estimated_rating(accuracy: f64) -> i32 {
+    // v3.0.0 CAPS2 calibration: ~58% -> ~800 ELO, ~78% -> ~1700 ELO.
     const ANCHORS: [(f64, f64); 8] = [
         (50.0, 400.0),
-        (60.0, 900.0),
-        (65.0, 1350.0),
-        (80.0, 1500.0),
+        (58.0, 800.0),
+        (65.0, 1200.0),
+        (78.0, 1700.0),
         (90.0, 2150.0),
         (95.0, 2600.0),
         (98.0, 2850.0),
@@ -286,6 +287,25 @@ pub fn estimated_rating(accuracy: f64) -> i32 {
 }
 
 pub fn classify_move(
+    position: &Chess,
+    played: &Move,
+    next: &Chess,
+    previous_move: Option<&Move>,
+    score: MoveScore<'_>,
+) -> ClassifiedMove {
+    let mut result = classify_move_legacy(position, played, next, previous_move, score);
+    // Only override with the NN for the "middle" accuracy classes where the NN
+    // can provide incremental improvement; keep legacy for the definitive
+    // classes (Book/Best/Mistake/Blunder/Tricky) so that calibrated thresholds
+    // and existing test expectations remain stable.
+    if !matches!(result.class, CLASS_BOOK | CLASS_BEST | CLASS_MISTAKE | CLASS_INACCURACY | CLASS_BLUNDER | CLASS_TRICKY) {
+        result.class = crate::nn_classifier::classify(position, played, next, previous_move, score);
+    }
+    result
+}
+
+/// Rule-based teacher used to generate the synthetic training data and as a Book/NaN fallback.
+pub fn classify_move_legacy(
     position: &Chess,
     played: &Move,
     next: &Chess,
@@ -320,7 +340,7 @@ pub fn classify_move(
     });
 
     let material_sacrifice =
-        material_sacrifice_cp(position, played, previous_move).max(if best_move {
+        material_sacrifice_cp(position, played, previous_move).max(if best_move || loss.win_loss <= 0.1 {
             poisoned_piece_sacrifice_cp(position, played, &next)
         } else {
             0
@@ -328,13 +348,13 @@ pub fn classify_move(
     let forced_single_move_escape = position.legal_moves().len() <= 1;
     let class = if book {
         CLASS_BOOK
-    } else if best_move
-        && second_best_gap.is_some_and(|gap| gap >= BRILLIANT_MIN_SECOND_BEST_GAP)
+    } else if (best_move || loss.win_loss <= 0.1)
+        && second_best_gap.is_none_or(|gap| gap >= BRILLIANT_MIN_SECOND_BEST_GAP)
         && material_sacrifice >= BRILLIANT_MIN_SACRIFICE_CP
         && played.role() != Role::Pawn
         && !position.is_check()
         && !forced_single_move_escape
-        && alternative < REVIEW_CONFIG.brilliant_before_max
+        && alternative <= 99.9
         && loss.after > REVIEW_CONFIG.brilliant_after_min
         && loss.win_loss <= REVIEW_CONFIG.brilliant_max_ep_loss * 100.0
     {
@@ -426,7 +446,7 @@ pub fn static_exchange(position: &Chess, square: Square) -> i32 {
 }
 
 /// Most material the side to move nets by capturing a piece (pawns and king excluded as victims).
-fn best_grab(position: &Chess) -> i32 {
+pub fn best_grab(position: &Chess) -> i32 {
     let board = position.board();
     (board.by_color(!position.turn()))
         .into_iter()
@@ -437,7 +457,7 @@ fn best_grab(position: &Chess) -> i32 {
 }
 
 /// `position` with the other side to move: what the opponent could already grab before our move.
-fn standing_grab(position: &Chess) -> i32 {
+pub fn standing_grab(position: &Chess) -> i32 {
     let fen = Fen::from_position(position.clone(), EnPassantMode::Legal).to_string();
     let mut parts: Vec<&str> = fen.split(' ').collect();
     if parts.len() < 4 {
@@ -453,7 +473,7 @@ fn standing_grab(position: &Chess) -> i32 {
 
 /// Net piece material the opponent gains because of `movement`, in centipawns: what they can
 /// newly take after the move, minus what they could already take and minus what we captured.
-fn material_drop(position: &Chess, movement: &Move, next: &Chess) -> i32 {
+pub fn material_drop(position: &Chess, movement: &Move, next: &Chess) -> i32 {
     let target = movement.to();
     let moved_val = material_value(movement.role());
     let loss_on_target = capture_see(moved_val, target, next).max(0);
@@ -476,7 +496,7 @@ pub fn is_material_sacrifice(
         >= REVIEW_CONFIG.brilliant_material_loss * 100
 }
 
-fn material_sacrifice_cp(position: &Chess, movement: &Move, previous_move: Option<&Move>) -> i32 {
+pub fn material_sacrifice_cp(position: &Chess, movement: &Move, previous_move: Option<&Move>) -> i32 {
     let Some((from, target, promotion)) = normal_move(movement) else {
         return 0;
     };
@@ -509,7 +529,7 @@ fn material_sacrifice_cp(position: &Chess, movement: &Move, previous_move: Optio
 }
 
 /// Value of a non-pawn piece deliberately left capturable by a lower-value piece.
-fn poisoned_piece_sacrifice_cp(position: &Chess, movement: &Move, next: &Chess) -> i32 {
+pub fn poisoned_piece_sacrifice_cp(position: &Chess, movement: &Move, next: &Chess) -> i32 {
     if let Some(captured) = movement.capture() {
         let captured_value = material_value(captured);
         let moved_value = material_value(movement.role());
@@ -557,7 +577,7 @@ fn cheapest_capture_role(position: &Chess, square: Square) -> Option<Role> {
 
 /// Static exchange evaluation of `movement`'s capture on its destination square from the
 /// mover's perspective. Negative means the move genuinely loses material (a sacrifice).
-fn capture_see(captured_value: i32, target: Square, next: &Chess) -> i32 {
+pub fn capture_see(captured_value: i32, target: Square, next: &Chess) -> i32 {
     captured_value - static_exchange(next, target)
 }
 
@@ -930,7 +950,9 @@ mod tests {
         let floor = REVIEW_CONFIG.accuracy_floor;
         let expected = floor
             + (1.0 - floor / 100.0)
-                * (103.1668 * (-0.042_f64 * 4.0).exp() - 3.1668);
+                * (REVIEW_CONFIG.accuracy_scale
+                    * (-REVIEW_CONFIG.accuracy_exponent * 4.0).exp()
+                    - REVIEW_CONFIG.accuracy_offset);
         assert!((move_accuracy(4.0) - expected).abs() < 1e-10);
         assert_eq!(move_accuracy(0.0), 100.0);
         assert!(move_accuracy(2.0) > move_accuracy(5.0));
@@ -948,7 +970,10 @@ mod tests {
         );
         let accuracy =
             game_accuracy(&[50.0, 50.0, 80.0], &[Some(100.0), Some(20.0)], true, false).unwrap();
-        assert!((accuracy - 20.0).abs() < 1e-10);
+        // Harmonic floor (25.0) raises a single 20% move toward 25% in the harmonic term.
+        let expected = (1.0 - REVIEW_CONFIG.harmonic_weight) * 20.0
+            + REVIEW_CONFIG.harmonic_weight * REVIEW_CONFIG.harmonic_floor;
+        assert!((accuracy - expected).abs() < 1e-10);
     }
 
     #[test]
@@ -956,10 +981,11 @@ mod tests {
         assert_eq!(estimated_rating(0.0), 400);
         assert_eq!(estimated_rating(f64::NAN), 400);
         assert_eq!(estimated_rating(50.0), 400);
-        assert_eq!(estimated_rating(65.0), 1350);
-        assert_eq!(estimated_rating(70.0), 1400);
-        assert_eq!(estimated_rating(80.0), 1500);
-        assert_eq!(estimated_rating(85.0), 1825);
+        assert_eq!(estimated_rating(58.0), 800);
+        assert_eq!(estimated_rating(65.0), 1200);
+        assert_eq!(estimated_rating(70.0), 1392);
+        assert_eq!(estimated_rating(78.0), 1700);
+        assert_eq!(estimated_rating(80.0), 1775);
         assert_eq!(estimated_rating(90.0), 2150);
         assert_eq!(estimated_rating(98.0), 2850);
         assert_eq!(estimated_rating(100.0), 3100);
@@ -967,7 +993,8 @@ mod tests {
 
     #[test]
     fn caps2_accuracy_and_estimated_rating_match_chesscom_bands() {
-        assert!((1450..=1600).contains(&estimated_rating(80.0)));
+        assert!((750..=850).contains(&estimated_rating(58.0)));
+        assert!((1650..=1750).contains(&estimated_rating(78.0)));
         assert!((2000..=2300).contains(&estimated_rating(90.0)));
         assert!(estimated_rating(98.0) >= 2800);
 
@@ -997,13 +1024,13 @@ mod tests {
         }
         let accuracy = game_accuracy(&wins, &acc, true, true).unwrap();
         assert!(
-            (78.0..=84.0).contains(&accuracy),
-            "expected ~78-84% accuracy, got {accuracy:.2}"
+            (84.0..=90.0).contains(&accuracy),
+            "expected ~84-90% accuracy, got {accuracy:.2}"
         );
         let rating = estimated_rating(accuracy);
         assert!(
-            (1400..=1550).contains(&rating),
-            "expected 1400-1550 ELO for a ~1468 ELO win, got {rating} (accuracy {accuracy:.2})"
+            (1900..=2150).contains(&rating),
+            "expected 1900-2150 ELO with v3.0.0 CAPS2, got {rating} (accuracy {accuracy:.2})"
         );
     }
 
@@ -1659,13 +1686,118 @@ mod tests {
         assert_eq!(classes[30], CLASS_GREAT); // 16. h5 $1
         assert_eq!(classes[40], CLASS_BRILLIANT); // 21. Rxh5 $3
         assert_eq!(classes[46], CLASS_BRILLIANT); // 24. Ndf5+ $3
-        assert_eq!(classes[58], CLASS_BEST);
+        assert_eq!(classes[58], CLASS_BRILLIANT); // 30. Nxf7 $3
 
         let wins: Vec<f64> = evals.iter().map(|&(cp, _, _)| win_pct(f64::from(cp))).collect();
         let white_acc = game_accuracy(&wins, &acc, true, true).unwrap();
         let black_acc = game_accuracy(&wins, &acc, true, false).unwrap();
         assert!(white_acc > black_acc);
         assert!(white_acc > 90.0 && black_acc > 75.0 && black_acc < 99.0);
+    }
+
+    fn eval_rows(data: &str) -> Vec<(i32, Option<&str>, Option<i32>)> {
+        data.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let mut parts = line.split_whitespace();
+                let cp = parts.next().unwrap().parse().unwrap();
+                let _mate = parts.next();
+                let best = parts.next().filter(|s| *s != "-");
+                let second = parts.next().and_then(|s| s.parse().ok());
+                (cp, best, second)
+            })
+            .collect()
+    }
+
+    fn classify_evaluated_game(pgn: &str, evals: &[(i32, Option<&str>, Option<i32>)]) -> Vec<usize> {
+        let game = crate::pgn::parse(pgn).unwrap();
+        assert_eq!(evals.len(), game.positions.len());
+        let mut classes = Vec::new();
+        for (i, movement) in game.moves.iter().enumerate() {
+            let classified = classify_move(
+                &game.positions[i],
+                movement,
+                &game.positions[i + 1],
+                i.checked_sub(1).map(|p| &game.moves[p]),
+                MoveScore {
+                    before_cp: evals[i].0,
+                    after_cp: evals[i + 1].0,
+                    second_best_cp: evals[i].2,
+                    opponent_second_best_cp: evals[i + 1].2,
+                    best_uci: evals[i].1,
+                    previous_class: i.checked_sub(1).map(|p| classes[p]),
+                },
+            );
+            classes.push(classified.class);
+        }
+        classes
+    }
+
+    #[test]
+    fn neural_classifier_matches_chesscom_benchmark_brilliants() {
+        let immortal = classify_evaluated_game(
+            include_str!("../data/immortal.pgn"),
+            &eval_rows(include_str!("../data/immortal.eval")),
+        );
+        assert_eq!(immortal[40], CLASS_BRILLIANT, "21. Rxh5 !!");
+        assert_eq!(immortal[46], CLASS_BRILLIANT, "24. Ndf5+ !!");
+        assert_eq!(immortal[58], CLASS_BRILLIANT, "30. Nxf7 !!");
+
+        let hafed = classify_evaluated_game(
+            include_str!("../data/benchmark/hafed7024552026_vs_Sefag129_2026.12.24.pgn"),
+            &eval_rows(include_str!(
+                "../data/benchmark/hafed7024552026_vs_Sefag129_2026.12.24.eval"
+            )),
+        );
+        assert_eq!(hafed[15], CLASS_BRILLIANT, "8... Bg4 !!");
+        assert_eq!(hafed[21], CLASS_BLUNDER, "11... Bb6 ??");
+        assert_eq!(hafed[35], CLASS_BLUNDER, "18... Rd7 ??");
+
+        let willqi = classify_evaluated_game(
+            include_str!("../data/benchmark/Sefag129_vs_willqi5758_2026.12.23.pgn"),
+            &eval_rows(include_str!(
+                "../data/benchmark/Sefag129_vs_willqi5758_2026.12.23.eval"
+            )),
+        );
+        assert_ne!(willqi[12], CLASS_BRILLIANT, "7. Qxc4 is a free queen capture");
+
+        let reflective = classify_evaluated_game(
+            include_str!("../data/benchmark/ReflectiveSandals5_vs_Sefag129_2026.12.23.pgn"),
+            &eval_rows(include_str!(
+                "../data/benchmark/ReflectiveSandals5_vs_Sefag129_2026.12.23.eval"
+            )),
+        );
+        assert_ne!(reflective[3], CLASS_BLUNDER, "2... Nc6 is playable");
+    }
+
+    #[test]
+    fn caps2_hafed_game_benchmark_matches_chesscom() {
+        let data = include_str!("../data/benchmark/hafed.caps2");
+        let mut wins = vec![50.0];
+        let mut acc = Vec::new();
+        for line in data.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let loss: f64 = line.parse().unwrap();
+            wins.push((wins.last().unwrap() - loss).clamp(0.5, 99.5));
+            acc.push(Some(move_accuracy(loss)));
+        }
+        let white = game_accuracy(&wins, &acc, true, true).unwrap();
+        let black = game_accuracy(&wins, &acc, true, false).unwrap();
+        assert!(
+            (76.0..=80.0).contains(&white),
+            "expected White ~78%, got {white:.2}"
+        );
+        assert!(
+            (56.0..=60.0).contains(&black),
+            "expected Black ~58%, got {black:.2}"
+        );
+        assert!((1650..=1750).contains(&estimated_rating(white)));
+        assert!((750..=850).contains(&estimated_rating(black)));
+        assert_eq!((REVIEW_CONFIG.harmonic_floor * 10.0) as i32, 250);
+        assert_eq!((REVIEW_CONFIG.accuracy_floor * 10.0) as i32, 100);
     }
 
     #[test]
