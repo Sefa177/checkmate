@@ -90,6 +90,12 @@ impl UiLang {
             "Analyzing" => "Analiz Ediliyor",
             "Cancel" => "İptal",
             "Coach" => "Koç",
+            "Analyze the game to get move-specific coaching." => {
+                "Hamleye özel koç yorumu için oyunu analiz edin."
+            }
+            "Load a PGN or select a move to get coaching." => {
+                "Koç yorumu için PGN yükleyin veya bir hamle seçin."
+            }
             "Accuracy" => "Doğruluk",
             "Best move" => "En iyi hamle",
             "Opening" => "Açılış",
@@ -171,6 +177,27 @@ fn localized_coach(lang: UiLang, commentary: &str) -> String {
         _ => return commentary.to_owned(),
     };
     format!("{san} {translated}.")
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CoachExpression {
+    Excited,
+    Confident,
+    Cunning,
+    Concerned,
+    Shocked,
+    Neutral,
+}
+
+fn coach_expression(class: Option<usize>) -> CoachExpression {
+    match class {
+        Some(CLASS_BRILLIANT | CLASS_GREAT) => CoachExpression::Excited,
+        Some(CLASS_BEST | CLASS_EXCELLENT | CLASS_GOOD | CLASS_BOOK) => CoachExpression::Confident,
+        Some(CLASS_TRICKY) => CoachExpression::Cunning,
+        Some(CLASS_INACCURACY | CLASS_MISTAKE) => CoachExpression::Concerned,
+        Some(CLASS_BLUNDER | CLASS_MISS) => CoachExpression::Shocked,
+        _ => CoachExpression::Neutral,
+    }
 }
 
 const LABELS: [(usize, &str, &str, Color32); 11] = [
@@ -384,12 +411,30 @@ impl PieceTextures {
         macro_rules! family {
             ($prefix:literal) => {{
                 let files: [(&str, &[u8]); 6] = [
-                    ("King", include_bytes!(concat!("../assets/pieces/", $prefix, "K.png"))),
-                    ("Queen", include_bytes!(concat!("../assets/pieces/", $prefix, "Q.png"))),
-                    ("Rook", include_bytes!(concat!("../assets/pieces/", $prefix, "R.png"))),
-                    ("Bishop", include_bytes!(concat!("../assets/pieces/", $prefix, "B.png"))),
-                    ("Knight", include_bytes!(concat!("../assets/pieces/", $prefix, "N.png"))),
-                    ("Pawn", include_bytes!(concat!("../assets/pieces/", $prefix, "P.png"))),
+                    (
+                        "King",
+                        include_bytes!(concat!("../assets/pieces/", $prefix, "K.png")),
+                    ),
+                    (
+                        "Queen",
+                        include_bytes!(concat!("../assets/pieces/", $prefix, "Q.png")),
+                    ),
+                    (
+                        "Rook",
+                        include_bytes!(concat!("../assets/pieces/", $prefix, "R.png")),
+                    ),
+                    (
+                        "Bishop",
+                        include_bytes!(concat!("../assets/pieces/", $prefix, "B.png")),
+                    ),
+                    (
+                        "Knight",
+                        include_bytes!(concat!("../assets/pieces/", $prefix, "N.png")),
+                    ),
+                    (
+                        "Pawn",
+                        include_bytes!(concat!("../assets/pieces/", $prefix, "P.png")),
+                    ),
                 ];
                 files.map(|(name, bytes)| texture(ctx, &format!("{}{name}", $prefix), bytes))
             }};
@@ -1140,16 +1185,8 @@ impl CheckmateApp {
         egui::ComboBox::from_id_salt("mode-select")
             .selected_text(self.mode.label(self.lang))
             .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut next_mode,
-                    Mode::Play,
-                    Mode::Play.label(self.lang),
-                );
-                ui.selectable_value(
-                    &mut next_mode,
-                    Mode::Duel,
-                    Mode::Duel.label(self.lang),
-                );
+                ui.selectable_value(&mut next_mode, Mode::Play, Mode::Play.label(self.lang));
+                ui.selectable_value(&mut next_mode, Mode::Duel, Mode::Duel.label(self.lang));
                 ui.selectable_value(
                     &mut next_mode,
                     Mode::Analysis,
@@ -1235,18 +1272,10 @@ impl CheckmateApp {
         let mut color_changed = false;
         ui.horizontal(|ui| {
             color_changed |= ui
-                .selectable_value(
-                    &mut self.human_color,
-                    Color::White,
-                    self.lang.text("White"),
-                )
+                .selectable_value(&mut self.human_color, Color::White, self.lang.text("White"))
                 .changed();
             color_changed |= ui
-                .selectable_value(
-                    &mut self.human_color,
-                    Color::Black,
-                    self.lang.text("Black"),
-                )
+                .selectable_value(&mut self.human_color, Color::Black, self.lang.text("Black"))
                 .changed();
         });
         if color_changed {
@@ -1365,6 +1394,7 @@ impl CheckmateApp {
                 }
             });
         }
+        let mut has_coach_commentary = false;
         if !self.game.moves.is_empty() {
             ui.horizontal(|ui| {
                 if ui.button("⏮").clicked() {
@@ -1390,8 +1420,7 @@ impl CheckmateApp {
                     let next = &self.game.positions[played + 1];
                     let board = next.board();
                     let to = movement.to();
-                    let fork =
-                        (board.attacks_from(to) & board.by_color(next.turn())).count() >= 2;
+                    let fork = (board.attacks_from(to) & board.by_color(next.turn())).count() >= 2;
                     let sliders = board.by_color(!next.turn())
                         & (board.bishops() | board.rooks() | board.queens());
                     let pin = (board.kings() & board.by_color(next.turn()))
@@ -1414,7 +1443,6 @@ impl CheckmateApp {
                         && (2..=5).contains(&(to.rank() as usize));
                     let sacrifice = matches!(classification.class, CLASS_BRILLIANT | CLASS_GREAT);
                     let loss = analysis::material_drop(position, movement, next) > 0;
-                    ui.strong(self.lang.text("Coach"));
                     let coach_text = coach_llm::commentary(
                         classification.class,
                         &self.game.sans[played],
@@ -1425,10 +1453,16 @@ impl CheckmateApp {
                         center,
                         loss,
                     );
-                    ui.label(localized_coach(self.lang, &coach_text));
-                    if let Some(best) = self.move_best_san(played) {
-                        ui.label(format!("{}: {best}", self.lang.text("Best move")));
-                    }
+                    let coach_text = localized_coach(self.lang, &coach_text);
+                    let best_move = self.move_best_san(played);
+                    coach_bubble(
+                        ui,
+                        self.lang,
+                        Some(classification.class),
+                        &coach_text,
+                        best_move.as_deref(),
+                    );
+                    has_coach_commentary = true;
                 }
             }
             ui.horizontal(|ui| {
@@ -1452,6 +1486,14 @@ impl CheckmateApp {
                 }
             });
             self.review_summary(ui);
+        }
+        if !has_coach_commentary {
+            let prompt = if self.game.moves.is_empty() {
+                "Load a PGN or select a move to get coaching."
+            } else {
+                "Analyze the game to get move-specific coaching."
+            };
+            coach_bubble(ui, self.lang, None, self.lang.text(prompt), None);
         }
         self.move_list(ui, true);
     }
@@ -1786,7 +1828,8 @@ impl CheckmateApp {
                 if let Some(Some(classified)) = self.classifications.get(index) {
                     let (_, _, symbol, color) = label(classified.class, self.lang);
                     let radius = square * 0.2;
-                    let corner = square_center(board_rect, square, cell, to) - Vec2::splat(square / 2.0);
+                    let corner =
+                        square_center(board_rect, square, cell, to) - Vec2::splat(square / 2.0);
                     // kept inside the board so edge squares are not clipped
                     let center = corner.max(board_rect.min + Vec2::splat(radius + 1.0));
                     painter.circle_filled(center, radius, color);
@@ -1859,9 +1902,7 @@ impl CheckmateApp {
             }
         } else {
             match self.mode {
-                Mode::Play if self.thinking => {
-                    self.lang.text("Stockfish is thinking…").to_owned()
-                }
+                Mode::Play if self.thinking => self.lang.text("Stockfish is thinking…").to_owned(),
                 Mode::Play => {
                     if self.game.current().turn() == self.human_color {
                         self.lang.text("Your move").to_owned()
@@ -1870,9 +1911,7 @@ impl CheckmateApp {
                     }
                 }
                 Mode::Duel if self.duel_paused => self.lang.text("Game paused").to_owned(),
-                Mode::Duel if self.thinking => {
-                    self.lang.text("Stockfish is thinking…").to_owned()
-                }
+                Mode::Duel if self.thinking => self.lang.text("Stockfish is thinking…").to_owned(),
                 Mode::Duel if self.duel_running => {
                     self.lang.text("Stockfish vs Stockfish").to_owned()
                 }
@@ -2073,6 +2112,187 @@ fn label(class: usize, lang: UiLang) -> (usize, &'static str, &'static str, Colo
     (index, lang.text(name), symbol, color)
 }
 
+fn coach_bubble(
+    ui: &mut Ui,
+    lang: UiLang,
+    class: Option<usize>,
+    commentary: &str,
+    best_move: Option<&str>,
+) {
+    let accent = class
+        .map(|class| label(class, lang).3)
+        .unwrap_or(Color32::from_rgb(112, 145, 180));
+    let bubble_fill = ui.visuals().faint_bg_color;
+    let bubble_stroke = Stroke::new(1.0_f32, accent.linear_multiply(0.65));
+
+    ui.horizontal_top(|ui| {
+        let (avatar_rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+        draw_coach_avatar(ui.painter(), avatar_rect, coach_expression(class), accent);
+        ui.add_space(6.0);
+
+        let bubble = egui::Frame::group(ui.style())
+            .fill(bubble_fill)
+            .stroke(bubble_stroke)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.strong(lang.text("Coach"));
+                ui.label(commentary);
+                if let Some(best_move) = best_move {
+                    ui.label(format!("{}: {best_move}", lang.text("Best move")));
+                }
+            });
+        let rect = bubble.response.rect;
+        let tail_top = Pos2::new(rect.left() + 1.0, rect.top() + 14.0);
+        let tail_tip = Pos2::new(rect.left() - 6.0, rect.top() + 20.0);
+        let tail_bottom = Pos2::new(rect.left() + 1.0, rect.top() + 26.0);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![tail_top, tail_tip, tail_bottom],
+            bubble_fill,
+            Stroke::NONE,
+        ));
+        ui.painter()
+            .line_segment([tail_top, tail_tip], bubble_stroke);
+        ui.painter()
+            .line_segment([tail_tip, tail_bottom], bubble_stroke);
+    });
+}
+
+fn draw_coach_avatar(
+    painter: &egui::Painter,
+    rect: Rect,
+    expression: CoachExpression,
+    accent: Color32,
+) {
+    let center = rect.center();
+    let ink = Color32::from_rgb(46, 53, 65);
+    let face = Color32::from_rgb(247, 211, 171);
+    painter.circle_filled(center, 20.5, accent.linear_multiply(0.18));
+    painter.circle_stroke(center, 20.5, Stroke::new(2.0_f32, accent));
+    painter.circle_filled(center + Vec2::new(0.0, 1.0), 13.5, ink);
+    painter.circle_filled(center + Vec2::new(0.0, 1.0), 12.5, face);
+
+    let hair = [
+        Pos2::new(center.x - 12.0, center.y - 1.0),
+        Pos2::new(center.x - 10.0, center.y - 8.0),
+        Pos2::new(center.x - 5.0, center.y - 13.0),
+        Pos2::new(center.x + 2.0, center.y - 13.0),
+        Pos2::new(center.x + 9.0, center.y - 9.0),
+        Pos2::new(center.x + 12.0, center.y - 3.0),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        hair.to_vec(),
+        Color32::from_rgb(54, 72, 94),
+        Stroke::NONE,
+    ));
+
+    let left_eye = center + Vec2::new(-4.8, 0.3);
+    let right_eye = center + Vec2::new(4.8, 0.3);
+    let brow_y = center.y - 4.2;
+    let brow_stroke = Stroke::new(1.5_f32, ink);
+    let (left_brow, right_brow) = match expression {
+        CoachExpression::Cunning => (
+            (
+                Pos2::new(center.x - 7.0, brow_y - 2.5),
+                Pos2::new(center.x - 2.5, brow_y - 1.0),
+            ),
+            (
+                Pos2::new(center.x + 2.5, brow_y + 0.4),
+                Pos2::new(center.x + 7.0, brow_y - 0.2),
+            ),
+        ),
+        CoachExpression::Concerned | CoachExpression::Shocked => (
+            (
+                Pos2::new(center.x - 7.0, brow_y - 0.2),
+                Pos2::new(center.x - 2.5, brow_y + 1.8),
+            ),
+            (
+                Pos2::new(center.x + 2.5, brow_y + 1.8),
+                Pos2::new(center.x + 7.0, brow_y - 0.2),
+            ),
+        ),
+        _ => (
+            (
+                Pos2::new(center.x - 7.0, brow_y),
+                Pos2::new(center.x - 2.5, brow_y - 0.7),
+            ),
+            (
+                Pos2::new(center.x + 2.5, brow_y - 0.7),
+                Pos2::new(center.x + 7.0, brow_y),
+            ),
+        ),
+    };
+    painter.line_segment([left_brow.0, left_brow.1], brow_stroke);
+    painter.line_segment([right_brow.0, right_brow.1], brow_stroke);
+
+    match expression {
+        CoachExpression::Excited => {
+            for eye in [left_eye, right_eye] {
+                let mut points: Vec<_> = (0..10)
+                    .map(|index| {
+                        let angle = -std::f32::consts::FRAC_PI_2
+                            + index as f32 * std::f32::consts::PI / 5.0;
+                        let radius = if index % 2 == 0 { 2.7 } else { 1.25 };
+                        Pos2::new(eye.x + angle.cos() * radius, eye.y + angle.sin() * radius)
+                    })
+                    .collect();
+                points.push(points[0]);
+                let star = Color32::from_rgb(255, 190, 55);
+                painter.add(egui::Shape::line(points, Stroke::new(1.5_f32, star)));
+                painter.circle_filled(eye, 0.7, star);
+            }
+        }
+        CoachExpression::Cunning => {
+            painter.circle_filled(left_eye, 1.5, ink);
+            painter.line_segment(
+                [
+                    Pos2::new(right_eye.x - 1.8, right_eye.y + 0.4),
+                    Pos2::new(right_eye.x + 1.8, right_eye.y + 0.4),
+                ],
+                Stroke::new(1.5_f32, ink),
+            );
+        }
+        CoachExpression::Concerned | CoachExpression::Shocked => {
+            painter.circle_filled(left_eye, 1.35, ink);
+            painter.circle_filled(right_eye, 1.35, ink);
+        }
+        CoachExpression::Confident | CoachExpression::Neutral => {
+            painter.circle_filled(left_eye, 1.4, ink);
+            painter.circle_filled(right_eye, 1.4, ink);
+        }
+    }
+
+    let mouth = center + Vec2::new(0.0, 6.0);
+    match expression {
+        CoachExpression::Shocked => {
+            painter.circle_filled(mouth, 2.7, ink);
+            painter.circle_filled(mouth + Vec2::new(0.0, -0.5), 1.4, face);
+        }
+        CoachExpression::Concerned => draw_coach_curve(painter, mouth, 3.5, 2.0, false, ink),
+        CoachExpression::Excited => draw_coach_curve(painter, mouth, 5.0, 3.2, true, ink),
+        CoachExpression::Cunning => draw_coach_curve(painter, mouth, 3.2, 1.8, true, ink),
+        CoachExpression::Confident => draw_coach_curve(painter, mouth, 4.0, 2.2, true, ink),
+        CoachExpression::Neutral => draw_coach_curve(painter, mouth, 3.5, 1.7, true, ink),
+    }
+}
+
+fn draw_coach_curve(
+    painter: &egui::Painter,
+    center: Pos2,
+    half_width: f32,
+    curve: f32,
+    smile: bool,
+    color: Color32,
+) {
+    let points = (0..=8)
+        .map(|index| {
+            let x = index as f32 / 4.0 - 1.0;
+            let bend = curve * (1.0 - x * x) * if smile { 1.0 } else { -1.0 };
+            Pos2::new(center.x + x * half_width, center.y + bend)
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, Stroke::new(1.7_f32, color)));
+}
+
 fn draw_piece(painter: &egui::Painter, rect: Rect, pieces: &PieceTextures, piece: Piece) {
     let target = rect.shrink(rect.width() * 0.08);
     painter.image(
@@ -2169,6 +2389,27 @@ mod tests {
             ),
             "Nf3 birden fazla hedefe çatal atıyor; hangi değerli taşın kurtarılamayacağını belirleyin."
         );
+    }
+
+    #[test]
+    fn coach_avatar_expression_matches_move_class() {
+        for class in [CLASS_BRILLIANT, CLASS_GREAT] {
+            assert_eq!(coach_expression(Some(class)), CoachExpression::Excited);
+        }
+        for class in [CLASS_BEST, CLASS_EXCELLENT, CLASS_GOOD, CLASS_BOOK] {
+            assert_eq!(coach_expression(Some(class)), CoachExpression::Confident);
+        }
+        assert_eq!(
+            coach_expression(Some(CLASS_TRICKY)),
+            CoachExpression::Cunning
+        );
+        for class in [CLASS_INACCURACY, CLASS_MISTAKE] {
+            assert_eq!(coach_expression(Some(class)), CoachExpression::Concerned);
+        }
+        for class in [CLASS_BLUNDER, CLASS_MISS] {
+            assert_eq!(coach_expression(Some(class)), CoachExpression::Shocked);
+        }
+        assert_eq!(coach_expression(None), CoachExpression::Neutral);
     }
 
     #[test]
