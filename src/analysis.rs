@@ -86,11 +86,11 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     miss_before_min: 55.0,
     miss_after_max: 50.0,
     accuracy_scale: 103.1668,
-    accuracy_exponent: 0.037,
+    accuracy_exponent: 0.048,
     accuracy_offset: 3.1668,
-    accuracy_floor: 5.0,
+    accuracy_floor: 3.0,
     harmonic_weight: 0.45,
-    harmonic_floor: 16.0,
+    harmonic_floor: 11.0,
     volatility_window_divisor: 10,
     volatility_window_min: 2,
     volatility_window_max: 8,
@@ -262,11 +262,12 @@ pub fn game_accuracy(
 /// Estimated game rating from accuracy, interpolated across Chess.com Game Review-style anchors.
 /// Note: real Chess.com Game Rating also accounts for both players' ratings and game length.
 pub fn estimated_rating(accuracy: f64) -> i32 {
-    // v3.0.1 CAPS2 calibration: 58% -> 800, 65% -> 1050, 78.6% -> 1750, 85% -> 1950.
-    const ANCHORS: [(f64, f64); 9] = [
+    // v3.0.4 CAPS2 calibration: 58% -> 800, 62.6% -> 1350, 66.6% -> 1500, 78.6% -> 1750, 85% -> 1950.
+    const ANCHORS: [(f64, f64); 10] = [
         (50.0, 400.0),
         (58.0, 800.0),
-        (65.0, 1050.0),
+        (62.6, 1350.0),
+        (66.6, 1500.0),
         (78.6, 1750.0),
         (85.0, 1950.0),
         (90.0, 2150.0),
@@ -298,6 +299,8 @@ pub fn classify_move(
     // Preserve deterministic CAPS2 classes (including Great, Excellent, Good,
     // and Inaccuracy for intermediate non-best losses) so the NN cannot inflate
     // Best/Great or collapse the middle accuracy distribution to zero.
+    // Also preserve pawn-move piece sacrifices (e.g. 30. h6!! leaving Rg5 poisoned),
+    // because data/classifier.bin was trained when `played.role() != Role::Pawn` blocked them.
     if !matches!(
         result.class,
         CLASS_BOOK
@@ -309,7 +312,8 @@ pub fn classify_move(
             | CLASS_MISTAKE
             | CLASS_BLUNDER
             | CLASS_TRICKY
-    ) {
+    ) && !(result.class == CLASS_BRILLIANT && played.role() == Role::Pawn)
+    {
         result.class = crate::nn_classifier::classify(position, played, next, previous_move, score);
     }
     result
@@ -359,7 +363,6 @@ pub fn classify_move_legacy(
     } else if (best_move || loss.win_loss <= 0.1)
         && second_best_gap.is_none_or(|gap| gap >= BRILLIANT_MIN_SECOND_BEST_GAP)
         && material_sacrifice >= BRILLIANT_MIN_SACRIFICE_CP
-        && played.role() != Role::Pawn
         && !position.is_check()
         && !forced_single_move_escape
         && alternative <= 99.9
@@ -990,9 +993,11 @@ mod tests {
         assert_eq!(estimated_rating(f64::NAN), 400);
         assert_eq!(estimated_rating(50.0), 400);
         assert_eq!(estimated_rating(58.0), 800);
-        assert_eq!(estimated_rating(65.0), 1050);
-        assert_eq!(estimated_rating(70.0), 1307);
-        assert_eq!(estimated_rating(78.0), 1719);
+        assert_eq!(estimated_rating(62.6), 1350);
+        assert_eq!(estimated_rating(65.0), 1440);
+        assert_eq!(estimated_rating(66.6), 1500);
+        assert_eq!(estimated_rating(70.0), 1571);
+        assert_eq!(estimated_rating(78.0), 1738);
         assert_eq!(estimated_rating(78.6), 1750);
         assert_eq!(estimated_rating(80.0), 1794);
         assert_eq!(estimated_rating(85.0), 1950);
@@ -1034,13 +1039,13 @@ mod tests {
         }
         let accuracy = game_accuracy(&wins, &acc, true, true).unwrap();
         assert!(
-            (84.0..=90.0).contains(&accuracy),
-            "expected ~84-90% accuracy, got {accuracy:.2}"
+            (77.0..=82.0).contains(&accuracy),
+            "expected ~79.2% accuracy with v3.0.4 CAPS2, got {accuracy:.2}"
         );
         let rating = estimated_rating(accuracy);
         assert!(
-            (1900..=2150).contains(&rating),
-            "expected 1900-2150 ELO with v3.0.0 CAPS2, got {rating} (accuracy {accuracy:.2})"
+            (1700..=1880).contains(&rating),
+            "expected 1700-1880 ELO with v3.0.4 CAPS2, got {rating} (accuracy {accuracy:.2})"
         );
     }
 
@@ -1834,6 +1839,35 @@ mod tests {
     }
 
     #[test]
+    fn pawn_push_h6_poisoned_rook_sacrifice_is_brilliant() {
+        // Sefag129 vs bananifis, 30. h6!!: pushes h5-h6 (empty h6 square) to support Qg7#,
+        // leaving the g5 rook en prise to 30... fxg5 (which allows 31. Qxg7#).
+        let fen = "r5k1/6p1/1qr1pp2/2Np2RP/1P1Q4/4B3/2P2P2/2K5 w - - 0 30";
+        let pos: Chess = Fen::from_ascii(fen.as_bytes())
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let h6 = San::from_ascii(b"h6").unwrap().to_move(&pos).unwrap();
+        let after_h6 = pos.clone().play(&h6).unwrap();
+        assert_eq!(poisoned_piece_sacrifice_cp(&pos, &h6, &after_h6), 500);
+
+        // Confirm the tactical trap: 30... fxg5 opens d4-g7 for 31. Qxg7#.
+        let fxg5 = San::from_ascii(b"fxg5")
+            .unwrap()
+            .to_move(&after_h6)
+            .unwrap();
+        let after_fxg5 = after_h6.clone().play(&fxg5).unwrap();
+        let qxg7 = San::from_ascii(b"Qxg7#")
+            .unwrap()
+            .to_move(&after_fxg5)
+            .unwrap();
+        assert!(after_fxg5.clone().play(&qxg7).unwrap().is_checkmate());
+
+        let result = classify_best_move(fen, "h6", 650, 700, Some(150));
+        assert_eq!(result.class, CLASS_BRILLIANT, "30. h6 must be Brilliant !!");
+    }
+
+    #[test]
     fn caps2_hafed_game_benchmark_matches_chesscom() {
         let data = include_str!("../data/benchmark/hafed.caps2");
         let mut wins = vec![50.0];
@@ -1850,17 +1884,22 @@ mod tests {
         let white = game_accuracy(&wins, &acc, true, true).unwrap();
         let black = game_accuracy(&wins, &acc, true, false).unwrap();
         assert!(
-            (71.0..=75.0).contains(&white),
-            "expected White ~72.8% with v3.0.1 CAPS2, got {white:.2}"
+            (63.0..=67.0).contains(&white),
+            "expected White ~64.9% with v3.0.4 CAPS2, got {white:.2}"
         );
         assert!(
-            (48.5..=52.5).contains(&black),
-            "expected Black ~50.5% with v3.0.1 CAPS2, got {black:.2}"
+            (41.0..=46.0).contains(&black),
+            "expected Black ~43.4% with v3.0.4 CAPS2, got {black:.2}"
         );
-        assert!((1380..=1520).contains(&estimated_rating(white)));
+        assert!((1350..=1520).contains(&estimated_rating(white)));
         assert!((400..=500).contains(&estimated_rating(black)));
-        assert_eq!((REVIEW_CONFIG.harmonic_floor * 10.0) as i32, 160);
-        assert_eq!((REVIEW_CONFIG.accuracy_floor * 10.0) as i32, 50);
+        // Verify two-game Chess.com rating anchors (hafed & bananifis).
+        assert_eq!(estimated_rating(78.6), 1750);
+        assert_eq!(estimated_rating(58.0), 800);
+        assert_eq!(estimated_rating(66.6), 1500);
+        assert_eq!(estimated_rating(62.6), 1350);
+        assert_eq!((REVIEW_CONFIG.harmonic_floor * 10.0) as i32, 110);
+        assert_eq!((REVIEW_CONFIG.accuracy_floor * 10.0) as i32, 30);
     }
 
     #[test]
