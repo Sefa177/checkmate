@@ -23,6 +23,156 @@ use std::{path::PathBuf, str::FromStr, time::Instant};
 const SQUARE_LIGHT: Color32 = Color32::from_rgb(238, 238, 210);
 const SQUARE_DARK: Color32 = Color32::from_rgb(118, 150, 86);
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum UiLang {
+    #[default]
+    English,
+    Turkish,
+}
+
+impl UiLang {
+    fn toggle(self) -> Self {
+        match self {
+            Self::English => Self::Turkish,
+            Self::Turkish => Self::English,
+        }
+    }
+
+    fn switch_label(self) -> &'static str {
+        match self {
+            Self::English => "TR",
+            Self::Turkish => "EN",
+        }
+    }
+
+    fn text<'a>(self, english: &'a str) -> &'a str {
+        if self == Self::English {
+            return english;
+        }
+        match english {
+            "Game Review" => "Maç Analizi",
+            "Board / Setup" => "Tahta / Kurulum",
+            "Play vs Stockfish" => "Stockfish'e Karşı Oyna",
+            "Stockfish vs Stockfish" => "Stockfish'e Karşı Stockfish",
+            "PGN analysis" => "Maç Analizi",
+            "Mode" => "Mod",
+            "Engine" => "Motor",
+            "Quick" => "Hızlı",
+            "Balanced" => "Dengeli",
+            "Deep" => "Derin",
+            "Dark theme" => "Koyu tema",
+            "Light theme" => "Açık tema",
+            "Load FEN" => "FEN Yükle",
+            "Flip board" => "Tahtayı Çevir",
+            "Your color" => "Renginiz",
+            "White" => "Beyaz",
+            "Black" => "Siyah",
+            "White ELO" => "Beyaz ELO",
+            "Black ELO" => "Siyah ELO",
+            "Full strength" => "Tam Güç",
+            "New game" => "Yeni Oyun",
+            "Resign" => "Oyundan Çekil",
+            "Stockfish is thinking…" => "Stockfish düşünüyor…",
+            "PGN loaded. Waiting for Stockfish…" => "PGN yüklendi. Stockfish bekleniyor…",
+            "FEN position loaded" => "FEN konumu yüklendi",
+            "Analysis complete (precomputed)" => "Analiz tamamlandı (önceden hesaplandı)",
+            "Analysis complete" => "Analiz tamamlandı",
+            "Analysis cancelled" => "Analiz iptal edildi",
+            "PGN saved" => "PGN kaydedildi",
+            "Resigned" => "Oyundan çekildi",
+            "Resume" => "Sürdür",
+            "Start" => "Başlat",
+            "Pause" => "Duraklat",
+            "Stop" => "Durdur",
+            "Paused" => "Duraklatıldı",
+            "Open PGN…" => "PGN Aç…",
+            "Paste PGN" => "PGN Yapıştır",
+            "Analyzing" => "Analiz Ediliyor",
+            "Cancel" => "İptal",
+            "Coach" => "Koç",
+            "Accuracy" => "Doğruluk",
+            "Best move" => "En iyi hamle",
+            "Opening" => "Açılış",
+            "Unknown opening" => "Bilinmeyen açılış",
+            "Est. rating" => "Tahmini ELO",
+            "White wins" => "Beyaz kazandı",
+            "Black wins" => "Siyah kazandı",
+            "Draw" => "Berabere",
+            "Download PGN…" => "PGN İndir…",
+            "No moves yet" => "Henüz hamle yok",
+            "Moves" => "Hamleler",
+            "Starting Stockfish…" => "Stockfish başlatılıyor…",
+            "Stockfish unavailable" => "Stockfish kullanılamıyor",
+            "Your move" => "Sıra sizde",
+            "Stockfish to move" => "Stockfish'in sırası",
+            "Game paused" => "Oyun duraklatıldı",
+            "Press Start to begin" => "Başlamak için Başlat'a basın",
+            "Promote pawn" => "Piyonu terfi ettir",
+            "Queen" => "Vezir",
+            "Rook" => "Kale",
+            "Bishop" => "Fil",
+            "Knight" => "At",
+            "Load FEN position" => "FEN Konumu Yükle",
+            "Load position" => "Konumu Yükle",
+            "Load and analyze" => "Yükle ve Analiz Et",
+            "Select custom Stockfish…" => "Özel Stockfish Seç…",
+            "Brilliant" => "Harika",
+            "Great" => "Mükemmel",
+            "Best" => "En İyi",
+            "Excellent" => "Çok İyi",
+            "Good" => "İyi",
+            "Book" => "Kitap",
+            "Inaccuracy" => "Hata Payı",
+            "Miss" => "Kaçan Fırsat",
+            "Mistake" => "Hata",
+            "Blunder" => "Büyük Hata",
+            "Tricky" => "Tuzak",
+            "Switch language" => "Dili değiştir",
+            _ => english,
+        }
+    }
+}
+
+fn localized_message(lang: UiLang, message: &str) -> String {
+    if lang == UiLang::Turkish {
+        if let Some(error) = message.strip_prefix("Could not open Android file picker: ") {
+            return format!("Android dosya seçici açılamadı: {error}");
+        }
+        if let Some(error) = message.strip_prefix("Could not open Android save picker: ") {
+            return format!("Android kaydetme seçicisi açılamadı: {error}");
+        }
+    }
+    lang.text(message).to_owned()
+}
+
+fn localized_coach(lang: UiLang, commentary: &str) -> String {
+    if lang == UiLang::English {
+        return commentary.to_owned();
+    }
+    let Some((san, advice)) = commentary.split_once(' ') else {
+        return commentary.to_owned();
+    };
+    let advice = advice.strip_suffix('.').unwrap_or(advice);
+    let translated = match advice {
+        "gives check and keeps the response forced; look for a mating net and every defensive resource" =>
+            "şah çekip yanıtı zorluyor; mat ağı ve tüm savunma olanaklarını hesaplayın",
+        "is a purposeful sacrifice; the initiative and forcing threats must justify the material" =>
+            "amaçlı bir fedadır; inisiyatif ve zorlayıcı tehditler verilen materyali haklı çıkarmalı",
+        "creates a fork against multiple targets; identify which valuable piece cannot be saved" =>
+            "birden fazla hedefe çatal atıyor; hangi değerli taşın kurtarılamayacağını belirleyin",
+        "reinforces a pin; moving the defender would expose the king or a higher-value piece" =>
+            "açmazı güçlendiriyor; savunucunun oynaması şahı ya da daha değerli bir taşı açığa çıkarır",
+        "strengthens central control and gives your pieces more active squares" =>
+            "merkez kontrolünü güçlendiriyor ve taşlarınıza daha etkin kareler kazandırıyor",
+        "leaves material vulnerable; check whether the opponent can win a piece with a forcing reply" =>
+            "materyali savunmasız bırakıyor; rakibin zorlayıcı bir yanıtla taş kazanıp kazanamayacağını kontrol edin",
+        "keeps the position playable; compare forcing checks, captures, and threats before choosing a plan" =>
+            "konumu oynanabilir tutuyor; planınızı seçmeden önce zorlayıcı şahları, alışları ve tehditleri karşılaştırın",
+        _ => return commentary.to_owned(),
+    };
+    format!("{san} {translated}.")
+}
+
 const LABELS: [(usize, &str, &str, Color32); 11] = [
     (
         CLASS_BRILLIANT,
@@ -196,11 +346,11 @@ enum PickerEvent {
 }
 
 impl Mode {
-    fn label(self) -> &'static str {
+    fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::Play => "Play vs Stockfish",
-            Self::Duel => "Stockfish vs Stockfish",
-            Self::Analysis => "PGN analysis",
+            Self::Play => lang.text("Play vs Stockfish"),
+            Self::Duel => lang.text("Stockfish vs Stockfish"),
+            Self::Analysis => lang.text("PGN analysis"),
         }
     }
 
@@ -287,6 +437,7 @@ pub struct CheckmateApp {
     black_full_strength: bool,
     speed: SearchSpeed,
     light_theme: bool,
+    lang: UiLang,
     selected: Option<Square>,
     promotion: Option<(Square, Square)>,
     evaluation: Option<EngineAnalysis>,
@@ -339,6 +490,7 @@ impl CheckmateApp {
             black_full_strength: false,
             speed: SearchSpeed::Balanced,
             light_theme: false,
+            lang: UiLang::default(),
             selected: None,
             promotion: None,
             evaluation: None,
@@ -966,7 +1118,10 @@ impl CheckmateApp {
         ui.heading("Checkmate");
         ui.label(RichText::new(&self.engine_name).weak());
         #[cfg(not(target_os = "android"))]
-        if ui.button("Select custom Stockfish…").clicked() {
+        if ui
+            .button(self.lang.text("Select custom Stockfish…"))
+            .clicked()
+        {
             if let Some(path) = rfd::FileDialog::new().pick_file() {
                 self.invalidate_work();
                 self.engine_ready = false;
@@ -980,37 +1135,52 @@ impl CheckmateApp {
         }
         ui.separator();
 
-        ui.label("Mode");
+        ui.label(self.lang.text("Mode"));
         let mut next_mode = self.mode;
         egui::ComboBox::from_id_salt("mode-select")
-            .selected_text(self.mode.label())
+            .selected_text(self.mode.label(self.lang))
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut next_mode, Mode::Play, Mode::Play.label());
-                ui.selectable_value(&mut next_mode, Mode::Duel, Mode::Duel.label());
-                ui.selectable_value(&mut next_mode, Mode::Analysis, Mode::Analysis.label());
+                ui.selectable_value(
+                    &mut next_mode,
+                    Mode::Play,
+                    Mode::Play.label(self.lang),
+                );
+                ui.selectable_value(
+                    &mut next_mode,
+                    Mode::Duel,
+                    Mode::Duel.label(self.lang),
+                );
+                ui.selectable_value(
+                    &mut next_mode,
+                    Mode::Analysis,
+                    Mode::Analysis.label(self.lang),
+                );
             });
         if next_mode != self.mode {
             self.switch_mode(next_mode);
         }
 
         ui.horizontal(|ui| {
-            ui.label("Engine");
+            ui.label(self.lang.text("Engine"));
             if ui
-                .selectable_label(self.speed == SearchSpeed::Quick, "Quick")
+                .selectable_label(self.speed == SearchSpeed::Quick, self.lang.text("Quick"))
                 .clicked()
             {
                 self.speed = SearchSpeed::Quick;
                 self.speed_changed();
             }
             if ui
-                .selectable_label(self.speed == SearchSpeed::Balanced, "Balanced")
+                .selectable_label(
+                    self.speed == SearchSpeed::Balanced,
+                    self.lang.text("Balanced"),
+                )
                 .clicked()
             {
                 self.speed = SearchSpeed::Balanced;
                 self.speed_changed();
             }
             if ui
-                .selectable_label(self.speed == SearchSpeed::Deep, "Deep")
+                .selectable_label(self.speed == SearchSpeed::Deep, self.lang.text("Deep"))
                 .clicked()
             {
                 self.speed = SearchSpeed::Deep;
@@ -1020,9 +1190,9 @@ impl CheckmateApp {
         ui.horizontal(|ui| {
             if ui
                 .button(if self.light_theme {
-                    "Dark theme"
+                    self.lang.text("Dark theme")
                 } else {
-                    "Light theme"
+                    self.lang.text("Light theme")
                 })
                 .clicked()
             {
@@ -1033,12 +1203,19 @@ impl CheckmateApp {
                     Theme::Dark
                 });
             }
-            if ui.button("Load FEN").clicked() {
+            if ui.button(self.lang.text("Load FEN")).clicked() {
                 self.fen_text = to_fen(self.current_position());
                 self.fen_dialog = true;
             }
-            if ui.button("Flip board").clicked() {
+            if ui.button(self.lang.text("Flip board")).clicked() {
                 self.flip_board = !self.flip_board;
+            }
+            if ui
+                .button(self.lang.switch_label())
+                .on_hover_text(self.lang.text("Switch language"))
+                .clicked()
+            {
+                self.lang = self.lang.toggle();
             }
         });
 
@@ -1054,14 +1231,22 @@ impl CheckmateApp {
     }
 
     fn play_controls(&mut self, ui: &mut Ui) {
-        ui.label("Your color");
+        ui.label(self.lang.text("Your color"));
         let mut color_changed = false;
         ui.horizontal(|ui| {
             color_changed |= ui
-                .selectable_value(&mut self.human_color, Color::White, "White")
+                .selectable_value(
+                    &mut self.human_color,
+                    Color::White,
+                    self.lang.text("White"),
+                )
                 .changed();
             color_changed |= ui
-                .selectable_value(&mut self.human_color, Color::Black, "Black")
+                .selectable_value(
+                    &mut self.human_color,
+                    Color::Black,
+                    self.lang.text("Black"),
+                )
                 .changed();
         });
         if color_changed {
@@ -1074,18 +1259,19 @@ impl CheckmateApp {
             &mut self.play_full_strength,
             self.elo_min,
             self.elo_max,
+            self.lang,
         );
-        if ui.button("New game").clicked() {
+        if ui.button(self.lang.text("New game")).clicked() {
             self.new_game();
         }
         if self.game.is_over() {
             self.end_panel(ui);
         } else {
-            if ui.button("Resign").clicked() {
+            if ui.button(self.lang.text("Resign")).clicked() {
                 self.resign();
             }
             if self.thinking {
-                ui.label("Stockfish is thinking…");
+                ui.label(self.lang.text("Stockfish is thinking…"));
             }
         }
     }
@@ -1098,6 +1284,7 @@ impl CheckmateApp {
             &mut self.white_full_strength,
             self.elo_min,
             self.elo_max,
+            self.lang,
         );
         strength_picker(
             ui,
@@ -1106,12 +1293,17 @@ impl CheckmateApp {
             &mut self.black_full_strength,
             self.elo_min,
             self.elo_max,
+            self.lang,
         );
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
                     !self.duel_running || self.duel_paused,
-                    egui::Button::new(if self.duel_paused { "Resume" } else { "Start" }),
+                    egui::Button::new(if self.duel_paused {
+                        self.lang.text("Resume")
+                    } else {
+                        self.lang.text("Start")
+                    }),
                 )
                 .clicked()
             {
@@ -1120,14 +1312,14 @@ impl CheckmateApp {
             if ui
                 .add_enabled(
                     self.duel_running && !self.duel_paused,
-                    egui::Button::new("Pause"),
+                    egui::Button::new(self.lang.text("Pause")),
                 )
                 .clicked()
             {
                 self.invalidate_work();
                 self.duel_paused = true;
             }
-            if ui.button("Stop").clicked() {
+            if ui.button(self.lang.text("Stop")).clicked() {
                 self.invalidate_work();
                 self.duel_running = false;
                 self.duel_paused = false;
@@ -1135,7 +1327,7 @@ impl CheckmateApp {
             }
         });
         if self.duel_paused {
-            ui.label("Paused");
+            ui.label(self.lang.text("Paused"));
         }
         if self.game.is_over() {
             self.end_panel(ui);
@@ -1144,10 +1336,10 @@ impl CheckmateApp {
 
     fn analysis_controls(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Open PGN…").clicked() {
+            if ui.button(self.lang.text("Open PGN…")).clicked() {
                 self.open_pgn(ui.ctx());
             }
-            if ui.button("Paste PGN").clicked() {
+            if ui.button(self.lang.text("Paste PGN")).clicked() {
                 self.pgn_text.clear();
                 self.pgn_dialog = true;
             }
@@ -1158,14 +1350,15 @@ impl CheckmateApp {
         if self.analysis_running {
             ui.horizontal(|ui| {
                 ui.label(format!(
-                    "Analyzing {}/{}",
+                    "{} {}/{}",
+                    self.lang.text("Analyzing"),
                     self.analysis_results
                         .iter()
                         .take_while(|entry| entry.is_some())
                         .count(),
                     self.analysis_results.len()
                 ));
-                if ui.button("Cancel").clicked() {
+                if ui.button(self.lang.text("Cancel")).clicked() {
                     self.invalidate_work();
                     self.analysis_running = false;
                     self.set_message("Analysis cancelled");
@@ -1190,7 +1383,7 @@ impl CheckmateApp {
             });
             if let Some(played) = self.analysis_ply.checked_sub(1) {
                 if let Some(Some(classification)) = self.classifications.get(played) {
-                    let (_, name, symbol, color) = label(classification.class);
+                    let (_, name, symbol, color) = label(classification.class, self.lang);
                     ui.colored_label(color, format!("{symbol} {name}"));
                     let movement = &self.game.moves[played];
                     let position = &self.game.positions[played];
@@ -1221,7 +1414,8 @@ impl CheckmateApp {
                         && (2..=5).contains(&(to.rank() as usize));
                     let sacrifice = matches!(classification.class, CLASS_BRILLIANT | CLASS_GREAT);
                     let loss = analysis::material_drop(position, movement, next) > 0;
-                    ui.label(coach_llm::commentary(
+                    ui.strong(self.lang.text("Coach"));
+                    let coach_text = coach_llm::commentary(
                         classification.class,
                         &self.game.sans[played],
                         sacrifice,
@@ -1230,16 +1424,21 @@ impl CheckmateApp {
                         pin,
                         center,
                         loss,
-                    ));
+                    );
+                    ui.label(localized_coach(self.lang, &coach_text));
                     if let Some(best) = self.move_best_san(played) {
-                        ui.label(format!("Best move: {best}"));
+                        ui.label(format!("{}: {best}", self.lang.text("Best move")));
                     }
                 }
             }
             ui.horizontal(|ui| {
                 for (color, name) in [(Color::White, "White"), (Color::Black, "Black")] {
                     ui.vertical(|ui| {
-                        ui.label(name);
+                        ui.label(format!(
+                            "{} · {}",
+                            self.lang.text(name),
+                            self.lang.text("Accuracy")
+                        ));
                         ui.label(
                             RichText::new(
                                 self.player_accuracy(color)
@@ -1260,8 +1459,13 @@ impl CheckmateApp {
     fn review_summary(&self, ui: &mut Ui) {
         ui.separator();
         match self.cached_opening {
-            Some(opening) => ui.strong(format!("{} · {}", opening.eco, opening.name)),
-            None => ui.label("Unknown opening"),
+            Some(opening) => ui.strong(format!(
+                "{}: {} · {}",
+                self.lang.text("Opening"),
+                opening.eco,
+                opening.name
+            )),
+            None => ui.label(self.lang.text("Unknown opening")),
         };
         let white_first = self.game.start.turn() == Color::White;
         let mut counts = [[0usize; 2]; analysis::CLASS_COUNT];
@@ -1275,17 +1479,17 @@ impl CheckmateApp {
             .striped(true)
             .show(ui, |ui| {
                 ui.label("");
-                ui.strong("White");
-                ui.strong("Black");
+                ui.strong(self.lang.text("White"));
+                ui.strong(self.lang.text("Black"));
                 ui.end_row();
                 for (class, name, symbol, color) in LABELS {
-                    ui.colored_label(color, format!("{symbol} {name}"));
+                    ui.colored_label(color, format!("{symbol} {}", self.lang.text(name)));
                     for count in counts[class] {
                         ui.label(count.to_string());
                     }
                     ui.end_row();
                 }
-                ui.label("Est. rating");
+                ui.label(self.lang.text("Est. rating"));
                 for color in [Color::White, Color::Black] {
                     ui.label(self.player_accuracy(color).map_or_else(
                         || "—".into(),
@@ -1298,22 +1502,22 @@ impl CheckmateApp {
 
     fn end_panel(&mut self, ui: &mut Ui) {
         let result = self.game.result().unwrap_or("1/2-1/2");
-        ui.strong(match result {
+        ui.strong(self.lang.text(match result {
             "1-0" => "White wins",
             "0-1" => "Black wins",
             _ => "Draw",
-        });
-        if ui.button("Download PGN…").clicked() {
+        }));
+        if ui.button(self.lang.text("Download PGN…")).clicked() {
             self.save_pgn(ui.ctx());
         }
     }
 
     fn move_list(&mut self, ui: &mut Ui, analysis_mode: bool) {
         if self.game.moves.is_empty() {
-            ui.label("No moves yet");
+            ui.label(self.lang.text("No moves yet"));
             return;
         }
-        ui.heading("Moves");
+        ui.heading(self.lang.text("Moves"));
         let offset = usize::from(self.game.start.turn() == Color::Black);
         let move_number = self.game.start.fullmoves().get();
         let mut selected_ply = None;
@@ -1346,7 +1550,7 @@ impl CheckmateApp {
                                 selected_ply = Some(index + 1);
                             }
                             if let Some(Some(classification)) = self.classifications.get(index) {
-                                let (_, _, symbol, color) = label(classification.class);
+                                let (_, _, symbol, color) = label(classification.class, self.lang);
                                 ui.colored_label(color, symbol);
                             }
                         }
@@ -1580,7 +1784,7 @@ impl CheckmateApp {
         if self.mode == Mode::Analysis {
             if let (Some(index), Some((_, to))) = (last_move, last_squares) {
                 if let Some(Some(classified)) = self.classifications.get(index) {
-                    let (_, _, symbol, color) = label(classified.class);
+                    let (_, _, symbol, color) = label(classified.class, self.lang);
                     let radius = square * 0.2;
                     let corner = square_center(board_rect, square, cell, to) - Vec2::splat(square / 2.0);
                     // kept inside the board so edge squares are not clipped
@@ -1643,32 +1847,40 @@ impl CheckmateApp {
     fn position_status(&self) -> String {
         let base = if let Some(result) = self.game.result() {
             match result {
-                "1-0" => "White wins".to_owned(),
-                "0-1" => "Black wins".to_owned(),
-                _ => "Draw".to_owned(),
+                "1-0" => self.lang.text("White wins").to_owned(),
+                "0-1" => self.lang.text("Black wins").to_owned(),
+                _ => self.lang.text("Draw").to_owned(),
             }
         } else if !self.engine_ready {
             if self.engine_loading {
-                "Starting Stockfish…".to_owned()
+                self.lang.text("Starting Stockfish…").to_owned()
             } else {
-                "Stockfish unavailable".to_owned()
+                self.lang.text("Stockfish unavailable").to_owned()
             }
         } else {
             match self.mode {
-                Mode::Play if self.thinking => "Stockfish is thinking…".to_owned(),
+                Mode::Play if self.thinking => {
+                    self.lang.text("Stockfish is thinking…").to_owned()
+                }
                 Mode::Play => {
                     if self.game.current().turn() == self.human_color {
-                        "Your move".to_owned()
+                        self.lang.text("Your move").to_owned()
                     } else {
-                        "Stockfish to move".to_owned()
+                        self.lang.text("Stockfish to move").to_owned()
                     }
                 }
-                Mode::Duel if self.duel_paused => "Game paused".to_owned(),
-                Mode::Duel if self.thinking => "Stockfish is thinking…".to_owned(),
-                Mode::Duel if self.duel_running => "Stockfish vs Stockfish".to_owned(),
-                Mode::Duel => "Press Start to begin".to_owned(),
+                Mode::Duel if self.duel_paused => self.lang.text("Game paused").to_owned(),
+                Mode::Duel if self.thinking => {
+                    self.lang.text("Stockfish is thinking…").to_owned()
+                }
+                Mode::Duel if self.duel_running => {
+                    self.lang.text("Stockfish vs Stockfish").to_owned()
+                }
+                Mode::Duel => self.lang.text("Press Start to begin").to_owned(),
                 Mode::Analysis => format!(
-                    "PGN analysis · move {}/{}",
+                    "{} · {} {}/{}",
+                    self.lang.text("PGN analysis"),
+                    self.lang.text("Moves"),
                     self.analysis_ply,
                     self.game.moves.len()
                 ),
@@ -1694,17 +1906,17 @@ impl CheckmateApp {
             return;
         };
         let mut selected = None;
-        egui::Window::new("Promote pawn")
+        egui::Window::new(self.lang.text("Promote pawn"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     for (role, name) in [
-                        (Role::Queen, "Queen"),
-                        (Role::Rook, "Rook"),
-                        (Role::Bishop, "Bishop"),
-                        (Role::Knight, "Knight"),
+                        (Role::Queen, self.lang.text("Queen")),
+                        (Role::Rook, self.lang.text("Rook")),
+                        (Role::Bishop, self.lang.text("Bishop")),
+                        (Role::Knight, self.lang.text("Knight")),
                     ] {
                         if ui
                             .add(egui::Button::new(name).min_size(Vec2::new(72.0, 36.0)))
@@ -1730,7 +1942,7 @@ impl CheckmateApp {
         }
         let mut open = true;
         let mut load = false;
-        egui::Window::new("Load FEN position")
+        egui::Window::new(self.lang.text("Load FEN position"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -1740,7 +1952,7 @@ impl CheckmateApp {
                         .desired_rows(3)
                         .desired_width(420.0),
                 );
-                load = ui.button("Load position").clicked();
+                load = ui.button(self.lang.text("Load position")).clicked();
             });
         self.fen_dialog = open;
         if load {
@@ -1754,7 +1966,7 @@ impl CheckmateApp {
         }
         let mut open = true;
         let mut load = false;
-        egui::Window::new("Paste PGN")
+        egui::Window::new(self.lang.text("Paste PGN"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -1764,7 +1976,7 @@ impl CheckmateApp {
                         .desired_rows(12)
                         .desired_width(500.0),
                 );
-                load = ui.button("Load and analyze").clicked();
+                load = ui.button(self.lang.text("Load and analyze")).clicked();
             });
         self.pgn_dialog = open;
         if load {
@@ -1774,9 +1986,12 @@ impl CheckmateApp {
 
     fn footer(&self, ui: &mut Ui) {
         if !self.error.is_empty() {
-            ui.colored_label(Color32::from_rgb(235, 105, 90), &self.error);
+            ui.colored_label(
+                Color32::from_rgb(235, 105, 90),
+                localized_message(self.lang, &self.error),
+            );
         } else if !self.message.is_empty() {
-            ui.label(RichText::new(&self.message).weak());
+            ui.label(RichText::new(localized_message(self.lang, &self.message)).weak());
         }
     }
 }
@@ -1840,20 +2055,22 @@ fn strength_picker(
     full_strength: &mut bool,
     minimum: i32,
     maximum: i32,
+    lang: UiLang,
 ) {
-    ui.label(label);
-    ui.checkbox(full_strength, "Full strength");
+    ui.label(lang.text(label));
+    ui.checkbox(full_strength, lang.text("Full strength"));
     if !*full_strength {
         ui.add(egui::Slider::new(elo, minimum..=maximum).show_value(true));
     }
 }
 
-fn label(class: usize) -> (usize, &'static str, &'static str, Color32) {
-    LABELS
+fn label(class: usize, lang: UiLang) -> (usize, &'static str, &'static str, Color32) {
+    let (index, name, symbol, color) = LABELS
         .iter()
         .copied()
         .find(|(index, ..)| *index == class)
-        .unwrap_or(LABELS[2])
+        .unwrap_or(LABELS[2]);
+    (index, lang.text(name), symbol, color)
 }
 
 fn draw_piece(painter: &egui::Painter, rect: Rect, pieces: &PieceTextures, piece: Piece) {
@@ -1903,6 +2120,56 @@ fn parse_immortal_eval() -> Vec<Option<EngineAnalysis>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_defaults_to_english_and_toggles_all_ui_labels() {
+        let mut lang = UiLang::default();
+        assert_eq!(lang, UiLang::English);
+        assert_eq!(Mode::Analysis.label(lang), "PGN analysis");
+        assert_eq!(lang.text("Flip board"), "Flip board");
+
+        lang = lang.toggle();
+        assert_eq!(lang, UiLang::Turkish);
+        assert_eq!(Mode::Analysis.label(lang), "Maç Analizi");
+        assert_eq!(lang.text("Play vs Stockfish"), "Stockfish'e Karşı Oyna");
+        assert_eq!(lang.text("Board / Setup"), "Tahta / Kurulum");
+        assert_eq!(lang.text("Accuracy"), "Doğruluk");
+        assert_eq!(lang.switch_label(), "EN");
+        for (english, turkish) in [
+            ("Brilliant", "Harika"),
+            ("Great", "Mükemmel"),
+            ("Best", "En İyi"),
+            ("Excellent", "Çok İyi"),
+            ("Good", "İyi"),
+            ("Book", "Kitap"),
+            ("Inaccuracy", "Hata Payı"),
+            ("Miss", "Kaçan Fırsat"),
+            ("Mistake", "Hata"),
+            ("Blunder", "Büyük Hata"),
+            ("Tricky", "Tuzak"),
+        ] {
+            assert_eq!(lang.text(english), turkish);
+        }
+
+        lang = lang.toggle();
+        assert_eq!(lang, UiLang::English);
+        assert_eq!(lang.switch_label(), "TR");
+    }
+
+    #[test]
+    fn language_updates_status_and_coach_without_translating_san() {
+        assert_eq!(
+            localized_message(UiLang::Turkish, "Analysis complete"),
+            "Analiz tamamlandı"
+        );
+        assert_eq!(
+            localized_coach(
+                UiLang::Turkish,
+                "Nf3 creates a fork against multiple targets; identify which valuable piece cannot be saved."
+            ),
+            "Nf3 birden fazla hedefe çatal atıyor; hangi değerli taşın kurtarılamayacağını belirleyin."
+        );
+    }
 
     #[test]
     fn embedded_immortal_eval_matches_pgn_positions() {
