@@ -2130,17 +2130,19 @@ fn coach_bubble(
         draw_coach_avatar(ui.painter(), avatar_rect, coach_expression(class), accent);
         ui.add_space(6.0);
 
-        let bubble = egui::Frame::group(ui.style())
+        let bubble_width = ui.available_width();
+        let bubble_frame = egui::Frame::group(ui.style())
             .fill(bubble_fill)
-            .stroke(bubble_stroke)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.strong(lang.text("Coach"));
-                ui.label(commentary);
-                if let Some(best_move) = best_move {
-                    ui.label(format!("{}: {best_move}", lang.text("Best move")));
-                }
-            });
+            .stroke(bubble_stroke);
+        let content_width = (bubble_width - bubble_frame.total_margin().sum().x).max(0.0);
+        let bubble = bubble_frame.show(ui, |ui| {
+            ui.set_width(content_width);
+            ui.strong(lang.text("Coach"));
+            ui.add(egui::Label::new(commentary).wrap());
+            if let Some(best_move) = best_move {
+                ui.label(format!("{}: {best_move}", lang.text("Best move")));
+            }
+        });
         let rect = bubble.response.rect;
         let tail_top = Pos2::new(rect.left() + 1.0, rect.top() + 14.0);
         let tail_tip = Pos2::new(rect.left() - 6.0, rect.top() + 20.0);
