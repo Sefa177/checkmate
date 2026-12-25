@@ -24,8 +24,8 @@ pub struct ReviewConfig {
     pub excellent_loss: f64,
     pub good_loss: f64,
     pub inaccuracy_loss: f64,
-    /// Win% loss at or above this (30 points = 0.30 EP) is a Blunder unless it is only a
-    /// positional drop; losses in [0.16, 0.30) stay Mistakes.
+    /// Win% loss at or above this (35 points = 0.35 EP) is a Blunder unless it is only a
+    /// positional drop; losses in [0.16, 0.35) stay Mistakes.
     pub mistake_loss: f64,
     /// Newly offered net material loss in centipawns that turns a move into a Blunder.
     pub blunder_material_drop_cp: i32,
@@ -69,7 +69,7 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     excellent_loss: 2.0,
     good_loss: 5.0,
     inaccuracy_loss: 10.0,
-    mistake_loss: 30.0,
+    mistake_loss: 35.0,
     blunder_material_drop_cp: 250,
     cp_clamp: 1000.0,
     mate_floor_cp: 9_000.0,
@@ -77,7 +77,7 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     brilliant_before_max: 97.6,
     brilliant_after_min: 45.0,
     brilliant_max_ep_loss: 0.03,
-    great_second_best_gap: 16.8,
+    great_second_best_gap: 12.0,
     great_rescue_before_max: 45.0,
     great_rescue_after_min: 50.0,
     tricky_reply_gap: 10.0,
@@ -86,11 +86,11 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     miss_before_min: 55.0,
     miss_after_max: 50.0,
     accuracy_scale: 103.1668,
-    accuracy_exponent: 0.032,
+    accuracy_exponent: 0.037,
     accuracy_offset: 3.1668,
-    accuracy_floor: 10.0,
+    accuracy_floor: 5.0,
     harmonic_weight: 0.45,
-    harmonic_floor: 25.0,
+    harmonic_floor: 16.0,
     volatility_window_divisor: 10,
     volatility_window_min: 2,
     volatility_window_max: 8,
@@ -118,7 +118,7 @@ const _: () = assert!(
         && REVIEW_CONFIG.brilliant_after_min > 0.0
         && REVIEW_CONFIG.brilliant_max_ep_loss > 0.0
         && REVIEW_CONFIG.brilliant_max_ep_loss <= 0.03
-        && REVIEW_CONFIG.great_second_best_gap >= 15.0
+        && REVIEW_CONFIG.great_second_best_gap >= 12.0
         && REVIEW_CONFIG.tricky_reply_gap > 0.0
         && REVIEW_CONFIG.great_rescue_before_max < 50.0
         && REVIEW_CONFIG.great_rescue_after_min >= 50.0
@@ -262,12 +262,13 @@ pub fn game_accuracy(
 /// Estimated game rating from accuracy, interpolated across Chess.com Game Review-style anchors.
 /// Note: real Chess.com Game Rating also accounts for both players' ratings and game length.
 pub fn estimated_rating(accuracy: f64) -> i32 {
-    // v3.0.0 CAPS2 calibration: ~58% -> ~800 ELO, ~78% -> ~1700 ELO.
-    const ANCHORS: [(f64, f64); 8] = [
+    // v3.0.1 CAPS2 calibration: 58% -> 800, 65% -> 1050, 78.6% -> 1750, 85% -> 1950.
+    const ANCHORS: [(f64, f64); 9] = [
         (50.0, 400.0),
         (58.0, 800.0),
-        (65.0, 1200.0),
-        (78.0, 1700.0),
+        (65.0, 1050.0),
+        (78.6, 1750.0),
+        (85.0, 1950.0),
         (90.0, 2150.0),
         (95.0, 2600.0),
         (98.0, 2850.0),
@@ -294,11 +295,21 @@ pub fn classify_move(
     score: MoveScore<'_>,
 ) -> ClassifiedMove {
     let mut result = classify_move_legacy(position, played, next, previous_move, score);
-    // Only override with the NN for the "middle" accuracy classes where the NN
-    // can provide incremental improvement; keep legacy for the definitive
-    // classes (Book/Best/Mistake/Blunder/Tricky) so that calibrated thresholds
-    // and existing test expectations remain stable.
-    if !matches!(result.class, CLASS_BOOK | CLASS_BEST | CLASS_MISTAKE | CLASS_INACCURACY | CLASS_BLUNDER | CLASS_TRICKY) {
+    // Preserve deterministic CAPS2 classes (including Great, Excellent, Good,
+    // and Inaccuracy for intermediate non-best losses) so the NN cannot inflate
+    // Best/Great or collapse the middle accuracy distribution to zero.
+    if !matches!(
+        result.class,
+        CLASS_BOOK
+            | CLASS_BEST
+            | CLASS_GREAT
+            | CLASS_EXCELLENT
+            | CLASS_GOOD
+            | CLASS_INACCURACY
+            | CLASS_MISTAKE
+            | CLASS_BLUNDER
+            | CLASS_TRICKY
+    ) {
         result.class = crate::nn_classifier::classify(position, played, next, previous_move, score);
     }
     result
@@ -368,13 +379,10 @@ pub fn classify_move_legacy(
         && loss.after <= REVIEW_CONFIG.miss_after_max
     {
         CLASS_MISS
-    } else if best
-        && loss.win_loss <= REVIEW_CONFIG.excellent_loss
+    } else if best_move
         && !recapture
         && !forced_check
-        && (second_best_gap.is_some_and(|gap| gap >= REVIEW_CONFIG.great_second_best_gap)
-            || (loss.before <= REVIEW_CONFIG.great_rescue_before_max
-                && loss.after >= REVIEW_CONFIG.great_rescue_after_min))
+        && second_best_gap.is_some_and(|gap| gap >= REVIEW_CONFIG.great_second_best_gap)
     {
         CLASS_GREAT
     } else if best {
@@ -863,7 +871,8 @@ mod tests {
         assert_eq!(classified(50.0, 39.9), CLASS_MISTAKE);
         assert_eq!(classified(50.0, 34.0), CLASS_MISTAKE);
         assert_eq!(classified(50.0, 20.1), CLASS_MISTAKE);
-        assert_eq!(classified(50.0, 15.0), CLASS_BLUNDER);
+        assert_eq!(classified(50.0, 15.0), CLASS_MISTAKE); // 34.996% < 35.0%
+        assert_eq!(classified(50.0, 14.9), CLASS_BLUNDER);
     }
 
     #[test]
@@ -919,7 +928,7 @@ mod tests {
             CLASS_MISTAKE
         );
 
-        // A ~31 win% drop (0.0 -> -3.0) is still a Blunder.
+        // A ~30.6 win% drop (0.6 -> -3.0) stays a Mistake with mistake_loss = 35.0.
         assert_eq!(
             classify_fen(
                 "r1bq1rk1/pp2ppbp/2np1np1/8/3b4/2N5/PP2B1PP/R1BQ1RK1 w - - 0 14",
@@ -928,7 +937,7 @@ mod tests {
                 -300
             )
             .class,
-            CLASS_BLUNDER
+            CLASS_MISTAKE
         );
 
         // 23. Re7 hangs the rook to ...Nxe7 / ...Bxe7, dropping the eval out of the
@@ -970,9 +979,9 @@ mod tests {
         );
         let accuracy =
             game_accuracy(&[50.0, 50.0, 80.0], &[Some(100.0), Some(20.0)], true, false).unwrap();
-        // Harmonic floor (25.0) raises a single 20% move toward 25% in the harmonic term.
+        // Harmonic floor (16.0) leaves a 20% move unchanged in the harmonic term.
         let expected = (1.0 - REVIEW_CONFIG.harmonic_weight) * 20.0
-            + REVIEW_CONFIG.harmonic_weight * REVIEW_CONFIG.harmonic_floor;
+            + REVIEW_CONFIG.harmonic_weight * 20.0_f64.max(REVIEW_CONFIG.harmonic_floor);
         assert!((accuracy - expected).abs() < 1e-10);
     }
 
@@ -982,10 +991,12 @@ mod tests {
         assert_eq!(estimated_rating(f64::NAN), 400);
         assert_eq!(estimated_rating(50.0), 400);
         assert_eq!(estimated_rating(58.0), 800);
-        assert_eq!(estimated_rating(65.0), 1200);
-        assert_eq!(estimated_rating(70.0), 1392);
-        assert_eq!(estimated_rating(78.0), 1700);
-        assert_eq!(estimated_rating(80.0), 1775);
+        assert_eq!(estimated_rating(65.0), 1050);
+        assert_eq!(estimated_rating(70.0), 1307);
+        assert_eq!(estimated_rating(78.0), 1719);
+        assert_eq!(estimated_rating(78.6), 1750);
+        assert_eq!(estimated_rating(80.0), 1794);
+        assert_eq!(estimated_rating(85.0), 1950);
         assert_eq!(estimated_rating(90.0), 2150);
         assert_eq!(estimated_rating(98.0), 2850);
         assert_eq!(estimated_rating(100.0), 3100);
@@ -1787,17 +1798,17 @@ mod tests {
         let white = game_accuracy(&wins, &acc, true, true).unwrap();
         let black = game_accuracy(&wins, &acc, true, false).unwrap();
         assert!(
-            (76.0..=80.0).contains(&white),
-            "expected White ~78%, got {white:.2}"
+            (71.0..=75.0).contains(&white),
+            "expected White ~72.8% with v3.0.1 CAPS2, got {white:.2}"
         );
         assert!(
-            (56.0..=60.0).contains(&black),
-            "expected Black ~58%, got {black:.2}"
+            (48.5..=52.5).contains(&black),
+            "expected Black ~50.5% with v3.0.1 CAPS2, got {black:.2}"
         );
-        assert!((1650..=1750).contains(&estimated_rating(white)));
-        assert!((750..=850).contains(&estimated_rating(black)));
-        assert_eq!((REVIEW_CONFIG.harmonic_floor * 10.0) as i32, 250);
-        assert_eq!((REVIEW_CONFIG.accuracy_floor * 10.0) as i32, 100);
+        assert!((1380..=1520).contains(&estimated_rating(white)));
+        assert!((400..=500).contains(&estimated_rating(black)));
+        assert_eq!((REVIEW_CONFIG.harmonic_floor * 10.0) as i32, 160);
+        assert_eq!((REVIEW_CONFIG.accuracy_floor * 10.0) as i32, 50);
     }
 
     #[test]
