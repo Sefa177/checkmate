@@ -2130,37 +2130,42 @@ fn coach_bubble(
         draw_coach_avatar(ui.painter(), avatar_rect, coach_expression(class), accent);
         ui.add_space(6.0);
 
-        let inner_w = (ui.available_width() - 6.0).max(0.0);
-        ui.set_max_width(inner_w);
-        let bubble_frame = egui::Frame::group(ui.style())
-            .fill(bubble_fill)
-            .stroke(bubble_stroke);
-        let content_width = (inner_w - bubble_frame.total_margin().sum().x).max(0.0);
-        let bubble = bubble_frame.show(ui, |ui| {
-            ui.set_max_width(inner_w);
-            ui.vertical(|ui| {
-                ui.set_max_width(inner_w);
-                ui.set_width(content_width);
-                ui.strong(lang.text("Coach"));
-                ui.add(egui::Label::new(commentary).wrap());
-                if let Some(best_move) = best_move {
-                    ui.label(format!("{}: {best_move}", lang.text("Best move")));
-                }
-            });
-        });
-        let rect = bubble.response.rect;
-        let tail_top = Pos2::new(rect.left() + 1.0, rect.top() + 14.0);
-        let tail_tip = Pos2::new(rect.left() - 6.0, rect.top() + 20.0);
-        let tail_bottom = Pos2::new(rect.left() + 1.0, rect.top() + 26.0);
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![tail_top, tail_tip, tail_bottom],
-            bubble_fill,
-            Stroke::NONE,
-        ));
-        ui.painter()
-            .line_segment([tail_top, tail_tip], bubble_stroke);
-        ui.painter()
-            .line_segment([tail_tip, tail_bottom], bubble_stroke);
+        let bubble_w = (ui.available_width() - 6.0).max(120.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(bubble_w, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                let bubble_frame = egui::Frame::group(ui.style())
+                    .fill(bubble_fill)
+                    .stroke(bubble_stroke);
+                let content_width = (bubble_w - bubble_frame.total_margin().sum().x).max(0.0);
+                let bubble = bubble_frame.show(ui, |ui| {
+                    ui.set_max_width(content_width);
+                    ui.set_width(content_width);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(content_width);
+                        ui.strong(lang.text("Coach"));
+                        ui.add(egui::Label::new(commentary).wrap());
+                        if let Some(best_move) = best_move {
+                            ui.label(format!("{}: {best_move}", lang.text("Best move")));
+                        }
+                    });
+                });
+                let rect = bubble.response.rect;
+                let tail_top = Pos2::new(rect.left() + 1.0, rect.top() + 14.0);
+                let tail_tip = Pos2::new(rect.left() - 6.0, rect.top() + 20.0);
+                let tail_bottom = Pos2::new(rect.left() + 1.0, rect.top() + 26.0);
+                ui.painter().add(egui::Shape::convex_polygon(
+                    vec![tail_top, tail_tip, tail_bottom],
+                    bubble_fill,
+                    Stroke::NONE,
+                ));
+                ui.painter()
+                    .line_segment([tail_top, tail_tip], bubble_stroke);
+                ui.painter()
+                    .line_segment([tail_tip, tail_bottom], bubble_stroke);
+            },
+        );
     });
 }
 
