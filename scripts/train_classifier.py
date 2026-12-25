@@ -19,6 +19,7 @@ Run: python3 scripts/train_classifier.py [--epochs 40] [--synthetic 60000]
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import re
 import struct
@@ -27,6 +28,7 @@ import time
 from pathlib import Path
 
 import chess
+import chess.pgn
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -137,7 +139,7 @@ def build_immortal_rows() -> list[str]:
     fens, ucis = pgn_positions(DATA / "immortal.pgn")
     evals = load_eval(DATA / "immortal.eval")
     labels = immortal_classes()
-    assert len(fens) == len(evals) + 1
+    assert len(fens) == len(evals)
     assert len(ucis) == len(labels) == 91
     rows: list[str] = []
     for i in range(91):
@@ -290,11 +292,10 @@ def build_calibration_rows() -> list[str]:
                "Bxf2+", "Kxf2", "Nxe4+", "Ke3", "Qh4", "Qf3"]
     board = chess.Board()
     for san in traxler:
-        board.push_san(san)
-    for i in range(len(traxler) - 1):
-        add(board.fen(), traxler[i] + "f6", -180, -180, 200, None, "e4f6",
+        mv = board.parse_san(san)
+        add(board.fen(), mv.uci(), -180, -180, 200, None, mv.uci(),
             None, "teacher", weight=3.0, copies=8)
-        board.push_san("Nf6")
+        board.push(mv)
     traxler2 = traxler + ["Nf6", "Nxh8", "Qd4+", "Ke2", "Qxc4+", "Qd3"]
     board = chess.Board()
     for san in traxler2:
@@ -435,6 +436,45 @@ def predict(model: Model, x: np.ndarray) -> np.ndarray:
     return (head @ model.head_w.T + model.head_b).argmax(axis=1)
 
 
+def build_gm_rows(path: Path) -> list[str]:
+    """Convert GM/IM JSONL sacrifice dataset rows into training CSV lines."""
+    rows: list[str] = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        rec = json.loads(line)
+        rows += csv_line(
+            rec["fen"],
+            rec["uci"],
+            int(rec["before_cp"]),
+            int(rec["after_cp"]),
+            rec.get("second_best_cp"),
+            rec.get("opp_second_best_cp"),
+            rec.get("best_uci") or None,
+            rec.get("prev_class"),
+            int(rec["label"]),
+            weight=float(rec.get("weight", 1.0)),
+        )
+    print(f"loaded {len(rows)} GM/IM rows from {path}")
+    return rows
+
+
+def load_fp16(model: Model, path: Path) -> None:
+    """Restore model parameters from an FP16 classifier.bin file."""
+    blob = path.read_bytes()
+    assert blob[:4] == b"TCN1", "bad classifier.bin magic"
+    dims = struct.unpack("<4I", blob[4:20])
+    assert dims == (INPUT_DIM, HIDDEN, BOTTLENECK, N_CLASSES), dims
+    data = np.frombuffer(blob[20:], dtype="<f2").astype(np.float32)
+    offset = 0
+    for _, param in model.all_params():
+        param[...] = data[offset:offset + param.size].reshape(param.shape)
+        offset += param.size
+    assert offset == data.size, (offset, data.size)
+    print(f"resumed {offset:,} FP16 params from {path}")
+
+
 def save_fp16(model: Model, path: Path) -> None:
     order: list[np.ndarray] = [
         model.in_w, model.in_b, model.in_ln.gamma, model.in_ln.beta,
@@ -504,24 +544,33 @@ def main() -> None:
     parser.add_argument("--synthetic", type=int, default=60000)
     parser.add_argument("--batch", type=int, default=256)
     parser.add_argument("--seed", type=int, default=20261224)
+    parser.add_argument("--lr", type=float, default=0.0012)
+    parser.add_argument("--gm-data", type=str, default=None)
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
 
     TMP.mkdir(parents=True, exist_ok=True)
     imm_rows = build_immortal_rows()
     bench_rows = build_benchmark_rows()
     cal_rows = build_calibration_rows()
+    label_csvs: list[Path] = []
     imm_csv, bench_csv, cal_csv = (TMP / n for n in ("immortal_labels.csv", "benchmark_labels.csv", "calibration_labels.csv"))
     write_csv(imm_csv, imm_rows)
     write_csv(bench_csv, bench_rows)
     write_csv(cal_csv, cal_rows)
+    label_csvs += [imm_csv, bench_csv, cal_csv]
+    if args.gm_data:
+        gm_csv = TMP / "gm_labels.csv"
+        write_csv(gm_csv, build_gm_rows(Path(args.gm_data)))
+        label_csvs.append(gm_csv)
 
     ds_path = TMP / "train.bin"
     cmd = ["cargo", "run", "--release", "--example", "gen_dataset", "--",
-           str(args.synthetic), str(ds_path), str(imm_csv), str(bench_csv), str(cal_csv)]
+           str(args.synthetic), str(ds_path)] + [str(p) for p in label_csvs]
     print("generating dataset:", " ".join(cmd), flush=True)
     subprocess.run(cmd, cwd=ROOT, check=True)
 
-    raw = np.fromfile(ds_path, dtype="<f4")
+    raw = np.fromfile(ds_path, dtype="<f4", offset=8)
     stride = INPUT_DIM + 2
     assert raw.size % stride == 0
     data = raw.reshape(-1, stride)
@@ -540,6 +589,8 @@ def main() -> None:
     Xt, yt, wt = X[val_size:], labels[val_size:], weights[val_size:]
 
     model = Model(rng)
+    if args.resume:
+        load_fp16(model, DATA / "classifier.bin")
     param_list = model.all_params()
     m = {name: np.zeros_like(p) for name, p in param_list}
     v = {name: np.zeros_like(p) for name, p in param_list}
@@ -554,7 +605,7 @@ def main() -> None:
             xb, yb, wb = Xt[idx], yt[idx], wt[idx]
             loss, grads, _ = block_grads(model, xb, yb, wb)
             step += 1
-            lr = 0.0012 * (0.12 + 0.88 * 0.5 * (1.0 + math.cos(math.pi * step / total_steps)))
+            lr = args.lr * (0.12 + 0.88 * 0.5 * (1.0 + math.cos(math.pi * step / total_steps)))
             for name, param in param_list:
                 g = grads[name]
                 if name.endswith("_w") or name == "in_w":
