@@ -1,7 +1,8 @@
-use std::{env, fs, path::Path};
+use std::{env, fs, path::Path, process::Command};
 
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if target_os != "android" {
         let out = Path::new(&env::var_os("OUT_DIR").expect("OUT_DIR is set")).join("stockfish.bin");
         let bundled = if target_os == "windows" {
@@ -21,6 +22,45 @@ fn main() {
 
     println!("cargo:rerun-if-changed=data/openings");
     build_openings();
+    build_nasm_kernels(&target_os, &target_arch);
+}
+
+fn build_nasm_kernels(target_os: &str, target_arch: &str) {
+    println!("cargo:rustc-check-cfg=cfg(has_nasm_kernels)");
+    println!("cargo:rerun-if-changed=asm/kernels.asm");
+    println!("cargo:rerun-if-env-changed=PATH");
+    if target_os != "linux" || target_arch != "x86_64" {
+        return;
+    }
+
+    let out_dir = env::var_os("OUT_DIR").expect("OUT_DIR is set");
+    let out = Path::new(&out_dir);
+    let object = out.join("kernels.o");
+    let archive = out.join("libkernels.a");
+    let assembled = Command::new("nasm")
+        .args(["-f", "elf64", "asm/kernels.asm", "-o"])
+        .arg(&object)
+        .status();
+    match assembled {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("cannot run nasm: {error}"),
+        Ok(status) if !status.success() => panic!("nasm failed to assemble asm/kernels.asm"),
+        Ok(_) => {}
+    }
+    let archived = Command::new("ar")
+        .arg("crs")
+        .arg(&archive)
+        .arg(&object)
+        .status();
+    match archived {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("cannot run ar: {error}"),
+        Ok(status) if !status.success() => panic!("ar failed to archive NASM kernels"),
+        Ok(_) => {}
+    }
+    println!("cargo:rustc-cfg=has_nasm_kernels");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=kernels");
 }
 
 fn build_openings() {

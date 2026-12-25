@@ -1,0 +1,904 @@
+use crate::coach_llm::train::Rng;
+use crate::kernels::{gemm_acc, gemm_at_acc, gemm_bt_acc};
+use std::fs;
+
+pub const V: usize = 256;
+
+pub trait Model {
+    fn params(&self) -> &[f32];
+    fn pg(&mut self) -> (&mut [f32], &mut [f32]);
+    fn shape(&self) -> [u32; 5];
+    fn forward_backward(&mut self, inp: &[u8], tgt: &[u8], scale: f32) -> f32;
+}
+
+struct Lo {
+    g1: usize,
+    wq: usize,
+    wk: usize,
+    wv: usize,
+    wo: usize,
+    g2: usize,
+    wg: usize,
+    wu: usize,
+    wd: usize,
+}
+
+fn lsz(d: usize, hid: usize) -> usize {
+    2 * d + 4 * d * d + 3 * d * hid
+}
+
+fn lo(l: usize, d: usize, hid: usize) -> Lo {
+    let g1 = V * d + l * lsz(d, hid);
+    let wq = g1 + d;
+    let wk = wq + d * d;
+    let wv = wk + d * d;
+    let wo = wv + d * d;
+    let g2 = wo + d * d;
+    let wg = g2 + d;
+    let wu = wg + d * hid;
+    let wd = wu + d * hid;
+    Lo {
+        g1,
+        wq,
+        wk,
+        wv,
+        wo,
+        g2,
+        wg,
+        wu,
+        wd,
+    }
+}
+
+fn total(nl: usize, d: usize, hid: usize) -> usize {
+    V * d + nl * lsz(d, hid) + d
+}
+
+struct Layer {
+    xin: Vec<f32>,
+    xm: Vec<f32>,
+    n1: Vec<f32>,
+    r1: Vec<f32>,
+    q: Vec<f32>,
+    k: Vec<f32>,
+    v: Vec<f32>,
+    pr: Vec<f32>,
+    at: Vec<f32>,
+    n2: Vec<f32>,
+    r2: Vec<f32>,
+    ga: Vec<f32>,
+    up: Vec<f32>,
+    ac: Vec<f32>,
+}
+
+pub struct Transformer {
+    pub ctx: usize,
+    dim: usize,
+    hid: usize,
+    heads: usize,
+    layers: usize,
+    bsz: usize,
+    p: Vec<f32>,
+    g: Vec<f32>,
+    cos: Vec<f32>,
+    sin: Vec<f32>,
+    ls: Vec<Layer>,
+    x: Vec<f32>,
+    nf: Vec<f32>,
+    rf: Vec<f32>,
+    lg: Vec<f32>,
+    tmp: Vec<f32>,
+    dx: Vec<f32>,
+    dq: Vec<f32>,
+    dk: Vec<f32>,
+    dv: Vec<f32>,
+    da: Vec<f32>,
+    dn: Vec<f32>,
+    dac: Vec<f32>,
+    dga: Vec<f32>,
+    dup: Vec<f32>,
+}
+
+fn cut(v: &mut Vec<f32>, n: usize) -> &mut [f32] {
+    &mut v[..n]
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn rms_fwd(x: &[f32], gain: &[f32], r: &mut [f32], y: &mut [f32], d: usize) {
+    for i in 0..r.len() {
+        let row = &x[i * d..(i + 1) * d];
+        let rs = 1.0 / (row.iter().map(|v| v * v).sum::<f32>() / d as f32 + 1e-5).sqrt();
+        r[i] = rs;
+        for j in 0..d {
+            y[i * d + j] = row[j] * rs * gain[j];
+        }
+    }
+}
+
+fn rms_bwd(
+    x: &[f32],
+    gain: &[f32],
+    r: &[f32],
+    dy: &[f32],
+    dx: &mut [f32],
+    dg: &mut [f32],
+    d: usize,
+) {
+    for i in 0..r.len() {
+        let (xr, dyr, rs) = (&x[i * d..(i + 1) * d], &dy[i * d..(i + 1) * d], r[i]);
+        let s: f32 = (0..d).map(|j| dyr[j] * gain[j] * xr[j]).sum();
+        let c = s * rs * rs * rs / d as f32;
+        for j in 0..d {
+            dg[j] += dyr[j] * xr[j] * rs;
+            dx[i * d + j] += dyr[j] * gain[j] * rs - xr[j] * c;
+        }
+    }
+}
+
+fn rope(
+    x: &mut [f32],
+    cos: &[f32],
+    sin: &[f32],
+    off: usize,
+    period: usize,
+    heads: usize,
+    hd: usize,
+    inv: bool,
+) {
+    let half = hd / 2;
+    for m in 0..x.len() / (heads * hd) {
+        let t = m % period + off;
+        for h in 0..heads {
+            let base = (m * heads + h) * hd;
+            for i in 0..half {
+                let c = cos[t * half + i];
+                let s = if inv {
+                    -sin[t * half + i]
+                } else {
+                    sin[t * half + i]
+                };
+                let (a, b) = (x[base + 2 * i], x[base + 2 * i + 1]);
+                x[base + 2 * i] = a * c - b * s;
+                x[base + 2 * i + 1] = a * s + b * c;
+            }
+        }
+    }
+}
+
+fn attn_fwd(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    pr: &mut [f32],
+    at: &mut [f32],
+    nb: usize,
+    t: usize,
+    h: usize,
+    hd: usize,
+) {
+    let d = h * hd;
+    let sc = 1.0 / (hd as f32).sqrt();
+    for bi in 0..nb {
+        for hh in 0..h {
+            for ti in 0..t {
+                let qo = (bi * t + ti) * d + hh * hd;
+                let row = &mut pr[((bi * h + hh) * t + ti) * t..][..t];
+                let mut mx = f32::MIN;
+                for s in 0..=ti {
+                    let ko = (bi * t + s) * d + hh * hd;
+                    row[s] = dot(&q[qo..qo + hd], &k[ko..ko + hd]) * sc;
+                    mx = mx.max(row[s]);
+                }
+                let mut sum = 0.0;
+                for s in 0..=ti {
+                    row[s] = (row[s] - mx).exp();
+                    sum += row[s];
+                }
+                let o = &mut at[qo..qo + hd];
+                o.fill(0.0);
+                for s in 0..=ti {
+                    row[s] /= sum;
+                    let vo = (bi * t + s) * d + hh * hd;
+                    for j in 0..hd {
+                        o[j] += row[s] * v[vo + j];
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn attn_bwd(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    pr: &[f32],
+    da: &[f32],
+    dq: &mut [f32],
+    dk: &mut [f32],
+    dv: &mut [f32],
+    nb: usize,
+    t: usize,
+    h: usize,
+    hd: usize,
+) {
+    let d = h * hd;
+    let sc = 1.0 / (hd as f32).sqrt();
+    for bi in 0..nb {
+        for hh in 0..h {
+            for ti in 0..t {
+                let qo = (bi * t + ti) * d + hh * hd;
+                let row = &pr[((bi * h + hh) * t + ti) * t..][..t];
+                let dat = &da[qo..qo + hd];
+                let mut sdp = 0.0;
+                for s in 0..=ti {
+                    let ko = (bi * t + s) * d + hh * hd;
+                    sdp += row[s] * dot(dat, &v[ko..ko + hd]);
+                }
+                for s in 0..=ti {
+                    let ko = (bi * t + s) * d + hh * hd;
+                    let ds = row[s] * (dot(dat, &v[ko..ko + hd]) - sdp) * sc;
+                    for j in 0..hd {
+                        dv[ko + j] += row[s] * dat[j];
+                        dq[qo + j] += ds * k[ko + j];
+                        dk[ko + j] += ds * q[qo + j];
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Transformer {
+    pub fn new(
+        ctx: usize,
+        dim: usize,
+        hid: usize,
+        heads: usize,
+        layers: usize,
+        bsz: usize,
+        seed: u64,
+    ) -> Self {
+        let n = total(layers, dim, hid);
+        let mut p = vec![0.0f32; n];
+        let mut rng = Rng(seed);
+        let mut init = |s: &mut [f32], fan_in: usize| {
+            let a = 1.0 / (fan_in as f32).sqrt();
+            s.iter_mut().for_each(|v| *v = (rng.f32() * 2.0 - 1.0) * a);
+        };
+        init(&mut p[..V * dim], dim);
+        for l in 0..layers {
+            let o = lo(l, dim, hid);
+            p[o.g1..o.g1 + dim].fill(1.0);
+            p[o.g2..o.g2 + dim].fill(1.0);
+            init(&mut p[o.wq..o.g2], dim);
+            init(&mut p[o.wg..o.wd], dim);
+            init(&mut p[o.wd..o.wd + hid * dim], hid);
+        }
+        p[n - dim..].fill(1.0);
+        Self::with_params(p, ctx, dim, hid, heads, layers, bsz)
+    }
+
+    pub fn load(path: &str) -> Result<Self, String> {
+        let b = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        Self::load_bytes(&b)
+    }
+
+    pub fn load_bytes(b: &[u8]) -> Result<Self, String> {
+        if b.len() < 28 || &b[..4] != b"HLM2" {
+            return Err("geçersiz ağırlık dosyası".into());
+        }
+        let u = |i: usize| u32::from_le_bytes(b[4 + 4 * i..8 + 4 * i].try_into().unwrap()) as usize;
+        let (n, ctx, dim, hid, heads, layers) = (u(0), u(1), u(2), u(3), u(4), u(5));
+        if heads == 0
+            || dim % heads != 0
+            || (dim / heads) % 2 != 0
+            || total(layers, dim, hid) != n
+            || b.len() != 28 + 4 * n
+        {
+            return Err("ağırlık dosyası bozuk veya kesik".into());
+        }
+        let p = b[28..]
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        Ok(Self::with_params(p, ctx, dim, hid, heads, layers, 0))
+    }
+
+    fn with_params(
+        p: Vec<f32>,
+        ctx: usize,
+        dim: usize,
+        hid: usize,
+        heads: usize,
+        layers: usize,
+        bsz: usize,
+    ) -> Self {
+        let (m, hd) = (bsz * ctx, dim / heads);
+        let z = |n: usize| vec![0.0f32; n];
+        let ls = (0..layers)
+            .map(|_| Layer {
+                xin: z(m * dim),
+                xm: z(m * dim),
+                n1: z(m * dim),
+                r1: z(m),
+                q: z(m * dim),
+                k: z(m * dim),
+                v: z(m * dim),
+                pr: z(bsz * heads * ctx * ctx),
+                at: z(m * dim),
+                n2: z(m * dim),
+                r2: z(m),
+                ga: z(m * hid),
+                up: z(m * hid),
+                ac: z(m * hid),
+            })
+            .collect();
+        let half = hd / 2;
+        let (mut cos, mut sin) = (z(ctx * half), z(ctx * half));
+        for t in 0..ctx {
+            for i in 0..half {
+                let a = t as f32 * 10000f32.powf(-((2 * i) as f32) / hd as f32);
+                cos[t * half + i] = a.cos();
+                sin[t * half + i] = a.sin();
+            }
+        }
+        let g = z(if bsz > 0 { p.len() } else { 0 });
+        Self {
+            ctx,
+            dim,
+            hid,
+            heads,
+            layers,
+            bsz,
+            p,
+            g,
+            cos,
+            sin,
+            ls,
+            x: z(m * dim),
+            nf: z(m * dim),
+            rf: z(m),
+            lg: z(m * V),
+            tmp: z(m * dim),
+            dx: z(m * dim),
+            dq: z(m * dim),
+            dk: z(m * dim),
+            dv: z(m * dim),
+            da: z(m * dim),
+            dn: z(m * dim),
+            dac: z(m * hid),
+            dga: z(m * hid),
+            dup: z(m * hid),
+        }
+    }
+
+    pub fn mem_bytes(&self) -> usize {
+        let (m, d, h) = (self.bsz * self.ctx, self.dim, self.hid);
+        let layer = 8 * m * d + 2 * m + self.bsz * self.heads * self.ctx * self.ctx + 3 * m * h;
+        4 * (4 * self.p.len() + self.layers * layer + 9 * m * d + m + m * V + 3 * m * h)
+    }
+
+    pub fn step(&self, c: &mut KvCache, tok: u8) {
+        let (d, hid, h, cap) = (self.dim, self.hid, self.heads, self.ctx);
+        let (hd, pos) = (d / h, c.len);
+        assert!(pos < cap, "KV cache dolu");
+        let p = &self.p[..];
+        let sc = 1.0 / (hd as f32).sqrt();
+        let mut r = [0.0f32];
+        c.x.copy_from_slice(&p[tok as usize * d..(tok as usize + 1) * d]);
+        for l in 0..self.layers {
+            let o = lo(l, d, hid);
+            rms_fwd(&c.x, &p[o.g1..o.g1 + d], &mut r, &mut c.n, d);
+            for (b, w) in [(&mut c.q, o.wq), (&mut c.kk, o.wk), (&mut c.vv, o.wv)] {
+                b.fill(0.0);
+                gemm_acc(b, &c.n, &p[w..w + d * d], 1, d, d);
+            }
+            rope(&mut c.q, &self.cos, &self.sin, pos, 1, h, hd, false);
+            rope(&mut c.kk, &self.cos, &self.sin, pos, 1, h, hd, false);
+            let base = (l * cap + pos) * d;
+            c.k[base..base + d].copy_from_slice(&c.kk);
+            c.v[base..base + d].copy_from_slice(&c.vv);
+            for hh in 0..h {
+                let qo = hh * hd;
+                let mut mx = f32::MIN;
+                for s in 0..=pos {
+                    let ko = (l * cap + s) * d + qo;
+                    c.pr[s] = dot(&c.q[qo..qo + hd], &c.k[ko..ko + hd]) * sc;
+                    mx = mx.max(c.pr[s]);
+                }
+                let mut sum = 0.0;
+                for s in 0..=pos {
+                    c.pr[s] = (c.pr[s] - mx).exp();
+                    sum += c.pr[s];
+                }
+                c.at[qo..qo + hd].fill(0.0);
+                for s in 0..=pos {
+                    let w = c.pr[s] / sum;
+                    let vo = (l * cap + s) * d + qo;
+                    for j in 0..hd {
+                        c.at[qo + j] += w * c.v[vo + j];
+                    }
+                }
+            }
+            c.tmp.fill(0.0);
+            gemm_acc(&mut c.tmp, &c.at, &p[o.wo..o.g2], 1, d, d);
+            for j in 0..d {
+                c.x[j] += c.tmp[j];
+            }
+            rms_fwd(&c.x, &p[o.g2..o.g2 + d], &mut r, &mut c.n, d);
+            c.ga.fill(0.0);
+            c.up.fill(0.0);
+            gemm_acc(&mut c.ga, &c.n, &p[o.wg..o.wu], 1, d, hid);
+            gemm_acc(&mut c.up, &c.n, &p[o.wu..o.wu + d * hid], 1, d, hid);
+            for i in 0..hid {
+                let g = c.ga[i];
+                c.ac[i] = g / (1.0 + (-g).exp()) * c.up[i];
+            }
+            c.tmp.fill(0.0);
+            gemm_acc(&mut c.tmp, &c.ac, &p[o.wd..o.wd + hid * d], 1, hid, d);
+            for j in 0..d {
+                c.x[j] += c.tmp[j];
+            }
+        }
+        rms_fwd(&c.x, &p[p.len() - d..], &mut r, &mut c.n, d);
+        c.lg.fill(0.0);
+        gemm_bt_acc(&mut c.lg, &c.n, &p[..V * d], 1, d, V);
+        c.len += 1;
+    }
+}
+
+pub struct KvCache {
+    k: Vec<f32>,
+    v: Vec<f32>,
+    pub len: usize,
+    x: Vec<f32>,
+    n: Vec<f32>,
+    q: Vec<f32>,
+    kk: Vec<f32>,
+    vv: Vec<f32>,
+    at: Vec<f32>,
+    tmp: Vec<f32>,
+    ga: Vec<f32>,
+    up: Vec<f32>,
+    ac: Vec<f32>,
+    pr: Vec<f32>,
+    pub lg: Vec<f32>,
+}
+
+impl KvCache {
+    pub fn new(m: &Transformer) -> Self {
+        let (d, h, c) = (m.dim, m.hid, m.ctx);
+        let z = |n: usize| vec![0.0f32; n];
+        Self {
+            k: z(m.layers * c * d),
+            v: z(m.layers * c * d),
+            len: 0,
+            x: z(d),
+            n: z(d),
+            q: z(d),
+            kk: z(d),
+            vv: z(d),
+            at: z(d),
+            tmp: z(d),
+            ga: z(h),
+            up: z(h),
+            ac: z(h),
+            pr: z(c),
+            lg: z(V),
+        }
+    }
+}
+
+impl Model for Transformer {
+    fn params(&self) -> &[f32] {
+        &self.p
+    }
+    fn pg(&mut self) -> (&mut [f32], &mut [f32]) {
+        (&mut self.p, &mut self.g)
+    }
+    fn shape(&self) -> [u32; 5] {
+        [
+            self.ctx as u32,
+            self.dim as u32,
+            self.hid as u32,
+            self.heads as u32,
+            self.layers as u32,
+        ]
+    }
+
+    fn forward_backward(&mut self, inp: &[u8], tgt: &[u8], scale: f32) -> f32 {
+        let (t, d, hid, h, nl) = (self.ctx, self.dim, self.hid, self.heads, self.layers);
+        let (hd, m) = (d / h, tgt.len());
+        assert!(
+            inp.len() == m && m % t == 0 && m <= self.bsz * t,
+            "mikro-batch / bağlam boyutu uyumsuz"
+        );
+        let nb = m / t;
+        let Self {
+            p,
+            g,
+            ls,
+            x,
+            nf,
+            rf,
+            lg,
+            tmp,
+            dx,
+            dq,
+            dk,
+            dv,
+            da,
+            dn,
+            dac,
+            dga,
+            dup,
+            cos,
+            sin,
+            ..
+        } = self;
+        let (x, nf, rf, lg, tmp) = (
+            cut(x, m * d),
+            cut(nf, m * d),
+            cut(rf, m),
+            cut(lg, m * V),
+            cut(tmp, m * d),
+        );
+        let (dx, dq, dk, dv, da, dn) = (
+            cut(dx, m * d),
+            cut(dq, m * d),
+            cut(dk, m * d),
+            cut(dv, m * d),
+            cut(da, m * d),
+            cut(dn, m * d),
+        );
+        let (dac, dga, dup) = (cut(dac, m * hid), cut(dga, m * hid), cut(dup, m * hid));
+
+        for i in 0..m {
+            let id = inp[i] as usize;
+            x[i * d..(i + 1) * d].copy_from_slice(&p[id * d..(id + 1) * d]);
+        }
+        for (l, a) in ls.iter_mut().enumerate() {
+            let o = lo(l, d, hid);
+            a.xin[..m * d].copy_from_slice(x);
+            rms_fwd(x, &p[o.g1..o.g1 + d], &mut a.r1[..m], &mut a.n1[..m * d], d);
+            for (buf, w) in [(&mut a.q, o.wq), (&mut a.k, o.wk), (&mut a.v, o.wv)] {
+                let b = &mut buf[..m * d];
+                b.fill(0.0);
+                gemm_acc(b, &a.n1[..m * d], &p[w..w + d * d], m, d, d);
+            }
+            rope(&mut a.q[..m * d], cos, sin, 0, t, h, hd, false);
+            rope(&mut a.k[..m * d], cos, sin, 0, t, h, hd, false);
+            attn_fwd(
+                &a.q[..m * d],
+                &a.k[..m * d],
+                &a.v[..m * d],
+                &mut a.pr,
+                &mut a.at[..m * d],
+                nb,
+                t,
+                h,
+                hd,
+            );
+            tmp.fill(0.0);
+            gemm_acc(tmp, &a.at[..m * d], &p[o.wo..o.g2], m, d, d);
+            for (xv, tv) in x.iter_mut().zip(tmp.iter()) {
+                *xv += *tv;
+            }
+            a.xm[..m * d].copy_from_slice(x);
+            rms_fwd(x, &p[o.g2..o.g2 + d], &mut a.r2[..m], &mut a.n2[..m * d], d);
+            for (buf, w) in [(&mut a.ga, o.wg), (&mut a.up, o.wu)] {
+                let b = &mut buf[..m * hid];
+                b.fill(0.0);
+                gemm_acc(b, &a.n2[..m * d], &p[w..w + d * hid], m, d, hid);
+            }
+            for i in 0..m * hid {
+                let gv = a.ga[i];
+                a.ac[i] = gv / (1.0 + (-gv).exp()) * a.up[i];
+            }
+            tmp.fill(0.0);
+            gemm_acc(tmp, &a.ac[..m * hid], &p[o.wd..o.wd + hid * d], m, hid, d);
+            for (xv, tv) in x.iter_mut().zip(tmp.iter()) {
+                *xv += *tv;
+            }
+        }
+        let gf = p.len() - d;
+        rms_fwd(x, &p[gf..], rf, nf, d);
+        lg.fill(0.0);
+        gemm_bt_acc(lg, nf, &p[..V * d], m, d, V);
+
+        let mut loss = 0.0f32;
+        for i in 0..m {
+            let r = &mut lg[i * V..(i + 1) * V];
+            let mx = r.iter().cloned().fold(f32::MIN, f32::max);
+            let mut s = 0.0;
+            for v in r.iter_mut() {
+                *v = (*v - mx).exp();
+                s += *v;
+            }
+            let t = tgt[i] as usize;
+            loss -= (r[t] / s).max(1e-30).ln();
+            for (j, v) in r.iter_mut().enumerate() {
+                *v = (*v / s - if j == t { 1.0 } else { 0.0 }) * scale;
+            }
+        }
+
+        gemm_at_acc(&mut g[..V * d], lg, nf, m, V, d);
+        dn.fill(0.0);
+        gemm_acc(dn, lg, &p[..V * d], m, V, d);
+        dx.fill(0.0);
+        rms_bwd(x, &p[gf..], rf, dn, dx, &mut g[gf..], d);
+
+        for l in (0..nl).rev() {
+            let (a, o) = (&ls[l], lo(l, d, hid));
+            gemm_at_acc(
+                &mut g[o.wd..o.wd + hid * d],
+                &a.ac[..m * hid],
+                dx,
+                m,
+                hid,
+                d,
+            );
+            dac.fill(0.0);
+            gemm_bt_acc(dac, dx, &p[o.wd..o.wd + hid * d], m, d, hid);
+            for i in 0..m * hid {
+                let gv = a.ga[i];
+                let s = 1.0 / (1.0 + (-gv).exp());
+                dga[i] = dac[i] * a.up[i] * s * (1.0 + gv * (1.0 - s));
+                dup[i] = dac[i] * gv * s;
+            }
+            gemm_at_acc(&mut g[o.wg..o.wg + d * hid], &a.n2[..m * d], dga, m, d, hid);
+            gemm_at_acc(&mut g[o.wu..o.wu + d * hid], &a.n2[..m * d], dup, m, d, hid);
+            dn.fill(0.0);
+            gemm_bt_acc(dn, dga, &p[o.wg..o.wg + d * hid], m, hid, d);
+            gemm_bt_acc(dn, dup, &p[o.wu..o.wu + d * hid], m, hid, d);
+            rms_bwd(
+                &a.xm[..m * d],
+                &p[o.g2..o.g2 + d],
+                &a.r2[..m],
+                dn,
+                dx,
+                &mut g[o.g2..o.g2 + d],
+                d,
+            );
+
+            gemm_at_acc(&mut g[o.wo..o.wo + d * d], &a.at[..m * d], dx, m, d, d);
+            da.fill(0.0);
+            gemm_bt_acc(da, dx, &p[o.wo..o.wo + d * d], m, d, d);
+            dq.fill(0.0);
+            dk.fill(0.0);
+            dv.fill(0.0);
+            attn_bwd(
+                &a.q[..m * d],
+                &a.k[..m * d],
+                &a.v[..m * d],
+                &a.pr,
+                da,
+                dq,
+                dk,
+                dv,
+                nb,
+                t,
+                h,
+                hd,
+            );
+            rope(dq, cos, sin, 0, t, h, hd, true);
+            rope(dk, cos, sin, 0, t, h, hd, true);
+            dn.fill(0.0);
+            for (dd, w) in [(&*dq, o.wq), (&*dk, o.wk), (&*dv, o.wv)] {
+                gemm_at_acc(&mut g[w..w + d * d], &a.n1[..m * d], dd, m, d, d);
+                gemm_bt_acc(dn, dd, &p[w..w + d * d], m, d, d);
+            }
+            rms_bwd(
+                &a.xin[..m * d],
+                &p[o.g1..o.g1 + d],
+                &a.r1[..m],
+                dn,
+                dx,
+                &mut g[o.g1..o.g1 + d],
+                d,
+            );
+        }
+        for i in 0..m {
+            let id = inp[i] as usize;
+            for j in 0..d {
+                g[id * d + j] += dx[i * d + j];
+            }
+        }
+        loss / m as f32
+    }
+}
+
+pub mod train;
+
+static EMBEDDED: &[u8] = include_bytes!("../data/coach_weights.bin");
+static COACH: std::sync::OnceLock<Transformer> = std::sync::OnceLock::new();
+
+pub fn prompt(
+    class: usize,
+    sacrifice: bool,
+    mate: bool,
+    fork: bool,
+    pin: bool,
+    center: bool,
+    loss: bool,
+) -> String {
+    format!(
+        "C{class}S{}M{}F{}P{}D{}L{}",
+        u8::from(sacrifice),
+        u8::from(mate),
+        u8::from(fork),
+        u8::from(pin),
+        u8::from(center),
+        u8::from(loss)
+    )
+}
+
+pub fn target_token(
+    sacrifice: bool,
+    mate: bool,
+    fork: bool,
+    pin: bool,
+    center: bool,
+    loss: bool,
+) -> u8 {
+    if mate {
+        b'm'
+    } else if sacrifice {
+        b's'
+    } else if fork {
+        b'f'
+    } else if pin {
+        b'p'
+    } else if center {
+        b'c'
+    } else if loss {
+        b'l'
+    } else {
+        b'g'
+    }
+}
+
+pub fn coach_token(prompt: &str, allowed: &[u8]) -> u8 {
+    let fallback = allowed.first().copied().unwrap_or(b'g');
+    if allowed.is_empty() {
+        return fallback;
+    }
+    static TOKEN_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(String, Vec<u8>), u8>>,
+    > = std::sync::OnceLock::new();
+    let token_cache = TOKEN_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let key = (prompt.to_owned(), allowed.to_vec());
+    if let Some(token) = token_cache
+        .lock()
+        .expect("coach token cache lock poisoned")
+        .get(&key)
+        .copied()
+    {
+        return token;
+    }
+    let Some(token) = (|| {
+        let model = COACH.get_or_init(|| {
+            Transformer::load_bytes(EMBEDDED).expect("embedded coach model must be valid HLM2")
+        });
+        let mut cache = KvCache::new(model);
+        for token in prompt
+            .bytes()
+            .rev()
+            .take(model.ctx)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            model.step(&mut cache, token);
+        }
+        allowed
+            .iter()
+            .copied()
+            .filter(|&token| (token as usize) < cache.lg.len())
+            .max_by(|a, b| cache.lg[*a as usize].total_cmp(&cache.lg[*b as usize]))
+    })() else {
+        return fallback;
+    };
+    token_cache
+        .lock()
+        .expect("coach token cache lock poisoned")
+        .insert(key, token);
+    token
+}
+
+pub fn commentary(
+    class: usize,
+    san: &str,
+    sacrifice: bool,
+    mate: bool,
+    fork: bool,
+    pin: bool,
+    center: bool,
+    loss: bool,
+) -> String {
+    let prompt = prompt(class, sacrifice, mate, fork, pin, center, loss);
+    let target = target_token(sacrifice, mate, fork, pin, center, loss);
+    let token = coach_token(&prompt, &[target, b'g']);
+    let advice = match token {
+        b'm' => "gives check and keeps the response forced; look for a mating net and every defensive resource",
+        b's' => "is a purposeful sacrifice; the initiative and forcing threats must justify the material",
+        b'f' => "creates a fork against multiple targets; identify which valuable piece cannot be saved",
+        b'p' => "reinforces a pin; moving the defender would expose the king or a higher-value piece",
+        b'c' => "strengthens central control and gives your pieces more active squares",
+        b'l' => "leaves material vulnerable; check whether the opponent can win a piece with a forcing reply",
+        _ => "keeps the position playable; compare forcing checks, captures, and threats before choosing a plan",
+    };
+    format!("{san} {advice}.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grad_matches_finite_difference() {
+        let (t, d, hid) = (4, 8, 12);
+        let mut m = Transformer::new(t, d, hid, 2, 2, 2, 7);
+        let inp = [1u8, 2, 3, 4, 200, 100, 50, 25];
+        let tgt = [2u8, 3, 4, 5, 100, 50, 25, 9];
+        m.g.fill(0.0);
+        m.forward_backward(&inp, &tgt, 1.0 / 8.0);
+        let ana = m.g.clone();
+        let (a, b) = (lo(0, d, hid), lo(1, d, hid));
+        let probe = [
+            d + 3,
+            200 * d + 1,
+            a.g1 + 1,
+            a.wq + 3,
+            a.wk + 10,
+            a.wv + 7,
+            a.wo + 20,
+            a.g2 + 2,
+            a.wg + 30,
+            a.wu + 11,
+            a.wd + 40,
+            b.wq + 5,
+            b.wd + 9,
+            m.p.len() - 3,
+        ];
+        let eps = 1e-2f32;
+        for &i in &probe {
+            let orig = m.p[i];
+            m.p[i] = orig + eps;
+            let lp = m.forward_backward(&inp, &tgt, 0.0);
+            m.p[i] = orig - eps;
+            let lm = m.forward_backward(&inp, &tgt, 0.0);
+            m.p[i] = orig;
+            let num = (lp - lm) / (2.0 * eps);
+            assert!(
+                (num - ana[i]).abs() < 2e-3,
+                "param {i}: sayısal {num} analitik {}",
+                ana[i]
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_coach_is_valid_compact_hlm2_and_predicts_allowed_tokens() {
+        let model = Transformer::load_bytes(EMBEDDED).unwrap();
+        assert_eq!(model.shape(), [64, 64, 172, 4, 2]);
+        assert!(EMBEDDED.len() < 500_000);
+        let token = coach_token("C2S1M0F0P0L0T", b"smfpcl");
+        assert!(b"smfpcl".contains(&token));
+        assert!(commentary(2, "Nf3", false, false, false, false, true, false).contains("Nf3"));
+    }
+
+    #[test]
+    fn coach_targets_cover_all_requested_tactical_explanations() {
+        assert_eq!(target_token(false, true, false, false, false, false), b'm');
+        assert_eq!(target_token(true, false, false, false, false, false), b's');
+        assert_eq!(target_token(false, false, true, false, false, false), b'f');
+        assert_eq!(target_token(false, false, false, true, false, false), b'p');
+        assert_eq!(target_token(false, false, false, false, true, false), b'c');
+        assert_eq!(target_token(false, false, false, false, false, true), b'l');
+    }
+}

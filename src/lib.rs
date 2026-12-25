@@ -1,6 +1,8 @@
 pub mod analysis;
 pub mod board;
+pub mod coach_llm;
 pub mod engine;
+pub mod kernels;
 pub mod nn_classifier;
 pub mod pgn;
 pub mod ui;

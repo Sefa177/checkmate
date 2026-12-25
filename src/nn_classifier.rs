@@ -101,11 +101,7 @@ fn linear(src: &[f32], weights: &[f32], bias: &[f32], out: &mut [f32]) {
     let cols = src.len();
     for (row, dst) in out.iter_mut().enumerate() {
         let w = &weights[row * cols..(row + 1) * cols];
-        let mut sum = bias[row];
-        for (a, b) in src.iter().zip(w) {
-            sum += a * b;
-        }
-        *dst = sum;
+        *dst = bias[row] + crate::kernels::dot_f32(src, w);
     }
 }
 

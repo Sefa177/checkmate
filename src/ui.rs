@@ -5,6 +5,7 @@ use crate::{
         CLASS_MISS, CLASS_MISTAKE, CLASS_TRICKY,
     },
     board::{parse_fen, to_fen, Game},
+    coach_llm,
     engine::{EngineAnalysis, EngineEvent, EngineWorker, SearchSpeed},
     pgn,
 };
@@ -12,7 +13,9 @@ use eframe::egui::{
     self, Align2, Color32, Context, FontId, Key, Pos2, Rect, RichText, Sense, Stroke,
     TextureHandle, Theme, Ui, Vec2,
 };
-use shakmaty::{san::SanPlus, uci::UciMove, CastlingMode, Color, Piece, Position, Role, Square};
+use shakmaty::{
+    san::SanPlus, uci::UciMove, Bitboard, CastlingMode, Color, Piece, Position, Role, Square,
+};
 #[cfg(target_os = "android")]
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::{path::PathBuf, str::FromStr, time::Instant};
@@ -1189,6 +1192,45 @@ impl CheckmateApp {
                 if let Some(Some(classification)) = self.classifications.get(played) {
                     let (_, name, symbol, color) = label(classification.class);
                     ui.colored_label(color, format!("{symbol} {name}"));
+                    let movement = &self.game.moves[played];
+                    let position = &self.game.positions[played];
+                    let next = &self.game.positions[played + 1];
+                    let board = next.board();
+                    let to = movement.to();
+                    let fork =
+                        (board.attacks_from(to) & board.by_color(next.turn())).count() >= 2;
+                    let sliders = board.by_color(!next.turn())
+                        & (board.bishops() | board.rooks() | board.queens());
+                    let pin = (board.kings() & board.by_color(next.turn()))
+                        .first()
+                        .is_some_and(|king| {
+                            let occupied = board.occupied();
+                            let existing = board.attacks_to(king, !next.turn(), occupied) & sliders;
+                            (board.by_color(next.turn()) & !board.kings())
+                                .into_iter()
+                                .any(|blocker| {
+                                    let revealed = board.attacks_to(
+                                        king,
+                                        !next.turn(),
+                                        occupied & !Bitboard::from_square(blocker),
+                                    ) & sliders;
+                                    (revealed & !existing).count() > 0
+                                })
+                        });
+                    let center = (2..=5).contains(&(to.file() as usize))
+                        && (2..=5).contains(&(to.rank() as usize));
+                    let sacrifice = matches!(classification.class, CLASS_BRILLIANT | CLASS_GREAT);
+                    let loss = analysis::material_drop(position, movement, next) > 0;
+                    ui.label(coach_llm::commentary(
+                        classification.class,
+                        &self.game.sans[played],
+                        sacrifice,
+                        next.is_check(),
+                        fork,
+                        pin,
+                        center,
+                        loss,
+                    ));
                     if let Some(best) = self.move_best_san(played) {
                         ui.label(format!("Best move: {best}"));
                     }
