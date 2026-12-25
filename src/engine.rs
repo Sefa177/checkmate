@@ -348,46 +348,18 @@ impl UciEngine {
         let mut scores = [None; 2];
         let mut fallback_scores = [None; 2];
         let mut best = None;
+        let mut bestmove_fallback = None;
+        let turn = position.turn();
         self.wait_for("bestmove", |line| {
-            let words: Vec<_> = line.split_whitespace().collect();
-            if words.first() != Some(&"info") {
+            if let Some(uci) = line
+                .strip_prefix("bestmove ")
+                .and_then(|rest| rest.split_whitespace().next())
+                .filter(|uci| *uci != "(none)")
+            {
+                bestmove_fallback = Some(uci.to_owned());
                 return;
             }
-            let is_bound = words.contains(&"lowerbound") || words.contains(&"upperbound");
-            let index = words
-                .windows(2)
-                .find(|pair| pair[0] == "multipv")
-                .and_then(|pair| pair[1].parse::<usize>().ok())
-                .unwrap_or(1)
-                .saturating_sub(1)
-                .min(1);
-            let Some(score_at) = words.iter().position(|word| *word == "score") else {
-                return;
-            };
-            let Some(score_type) = words.get(score_at + 1) else {
-                return;
-            };
-            let Some(raw) = words
-                .get(score_at + 2)
-                .and_then(|value| value.parse::<i32>().ok())
-            else {
-                return;
-            };
-            let Some((cp, mate)) = parse_white_relative_score(score_type, raw) else {
-                return;
-            };
-            if is_bound {
-                fallback_scores[index] = Some((cp, mate));
-                return;
-            }
-            scores[index] = Some((cp, mate));
-            if index == 0 {
-                best = words
-                    .iter()
-                    .position(|word| *word == "pv")
-                    .and_then(|index| words.get(index + 1))
-                    .map(|move_| (*move_).to_owned());
-            }
+            record_info_line(line, turn, &mut scores, &mut fallback_scores, &mut best);
         })?;
         let (cp, mate) = scores[0]
             .or(fallback_scores[0])
@@ -395,7 +367,7 @@ impl UciEngine {
         Ok(EngineAnalysis {
             cp,
             mate,
-            best,
+            best: best.or(bestmove_fallback),
             second_cp: scores[1].or(fallback_scores[1]).map(|(cp, _)| cp),
         })
     }
@@ -416,10 +388,75 @@ impl UciEngine {
     }
 }
 
-fn parse_white_relative_score(score_type: &str, raw: i32) -> Option<(i32, Option<i32>)> {
+fn record_info_line(
+    line: &str,
+    turn: Color,
+    scores: &mut [Option<(i32, Option<i32>)>; 2],
+    fallback_scores: &mut [Option<(i32, Option<i32>)>; 2],
+    best: &mut Option<String>,
+) {
+    let words: Vec<_> = line.split_whitespace().collect();
+    if words.first() != Some(&"info") {
+        return;
+    }
+    let is_bound = words.contains(&"lowerbound") || words.contains(&"upperbound");
+    let multipv_index = words
+        .windows(2)
+        .find(|pair| pair[0] == "multipv")
+        .and_then(|pair| pair[1].parse::<usize>().ok())
+        .unwrap_or(1);
+    if !(1..=2).contains(&multipv_index) {
+        return;
+    }
+    let index = multipv_index - 1;
+    let Some(score_at) = words.iter().position(|word| *word == "score") else {
+        return;
+    };
+    let Some(score_type) = words.get(score_at + 1) else {
+        return;
+    };
+    let Some(raw) = words
+        .get(score_at + 2)
+        .and_then(|value| value.parse::<i32>().ok())
+    else {
+        return;
+    };
+    let Some((cp, mate)) = parse_white_relative_score(score_type, raw, turn) else {
+        return;
+    };
+    if is_bound {
+        fallback_scores[index] = Some((cp, mate));
+        return;
+    }
+    scores[index] = Some((cp, mate));
+    if index == 0 {
+        if let Some(mv) = words
+            .iter()
+            .position(|word| *word == "pv")
+            .and_then(|pv_at| words.get(pv_at + 1))
+        {
+            *best = Some((*mv).to_owned());
+        }
+    }
+}
+
+/// Converts a UCI score (always side-to-move relative) into White's perspective.
+fn parse_white_relative_score(
+    score_type: &str,
+    raw: i32,
+    turn: Color,
+) -> Option<(i32, Option<i32>)> {
+    let sign = if turn == Color::White { 1 } else { -1 };
     match score_type {
-        "cp" => Some((raw, None)),
-        "mate" => Some((raw.signum() * (MATE_SCORE - raw.abs()), Some(raw))),
+        "cp" => Some((sign * raw, None)),
+        "mate" => {
+            let signed = sign * raw;
+            if signed == 0 {
+                Some((0, Some(0)))
+            } else {
+                Some((signed.signum() * (MATE_SCORE - signed.abs()), Some(signed)))
+            }
+        }
         _ => None,
     }
 }
@@ -570,8 +607,12 @@ fn bundled_engine() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod repro_sign {
     use super::*;
-    use crate::analysis::{classify_move, MoveScore, CLASS_BEST, CLASS_BLUNDER, CLASS_MISTAKE};
+    use crate::analysis::{
+        classify_move, MoveScore, CLASS_BEST, CLASS_BLUNDER, CLASS_BRILLIANT, CLASS_EXCELLENT,
+        CLASS_GOOD, CLASS_INACCURACY, CLASS_MISTAKE,
+    };
     use crate::pgn;
+    use shakmaty::Position;
 
     #[test]
     fn engine_speed_modes_use_expected_limits() {
@@ -588,19 +629,44 @@ mod repro_sign {
 
     #[test]
     fn opening_moves_use_white_relative_scores() {
-        assert_eq!(parse_white_relative_score("cp", 32), Some((32, None)));
-        assert_eq!(parse_white_relative_score("cp", -32), Some((-32, None)));
         assert_eq!(
-            parse_white_relative_score("mate", -3),
+            parse_white_relative_score("cp", 32, Color::White),
+            Some((32, None))
+        );
+        assert_eq!(
+            parse_white_relative_score("cp", -32, Color::White),
+            Some((-32, None))
+        );
+        assert_eq!(
+            parse_white_relative_score("cp", 32, Color::Black),
+            Some((-32, None))
+        );
+        assert_eq!(
+            parse_white_relative_score("cp", -32, Color::Black),
+            Some((32, None))
+        );
+        assert_eq!(
+            parse_white_relative_score("mate", -3, Color::White),
             Some((-9_997, Some(-3)))
+        );
+        assert_eq!(
+            parse_white_relative_score("mate", 3, Color::Black),
+            Some((-9_997, Some(-3)))
+        );
+        assert_eq!(
+            parse_white_relative_score("mate", -3, Color::Black),
+            Some((9_997, Some(3)))
         );
 
         let game = pgn::parse("1. d4 e5 2. Nf3 Nc6 3. e4").unwrap();
-        let white_scores = [18, 12, 15, 10, 14, 9];
-        let scores: Vec<_> = white_scores
+        // Raw UCI side-to-move scores corresponding to White-relative [18, 12, 15, 10, 14, 9].
+        let uci_scores = [18, -12, 15, -10, 14, -9];
+        let scores: Vec<_> = uci_scores
             .into_iter()
-            .map(|score| parse_white_relative_score("cp", score).unwrap().0)
+            .enumerate()
+            .map(|(i, raw)| parse_white_relative_score("cp", raw, game.positions[i].turn()).unwrap().0)
             .collect();
+        assert_eq!(scores, vec![18, 12, 15, 10, 14, 9]);
         for (index, movement) in game.moves.iter().enumerate() {
             let classified = classify_move(
                 &game.positions[index],
@@ -623,5 +689,98 @@ mod repro_sign {
                 classified.class
             );
         }
+    }
+
+    #[test]
+    fn live_uci_multipv_pipeline_populates_excellent_good_inaccuracy_on_hafed() {
+        let game = pgn::parse(include_str!(
+            "../data/benchmark/hafed7024552026_vs_Sefag129_2026.12.24.pgn"
+        ))
+        .unwrap();
+        let eval_data = include_str!(
+            "../data/benchmark/hafed7024552026_vs_Sefag129_2026.12.24.eval"
+        );
+        // Simulate raw side-to-move Stockfish MultiPV 1/2/3 info lines through record_info_line.
+        let mut parsed = Vec::new();
+        for (i, line) in eval_data.lines().filter(|l| !l.trim().is_empty()).enumerate() {
+            let mut parts = line.split_whitespace();
+            let cp: i32 = parts.next().unwrap().parse().unwrap();
+            let _mate = parts.next();
+            let best = parts.next().filter(|s| *s != "-");
+            let second = parts.next().and_then(|s| s.parse::<i32>().ok());
+            let mut scores = [None; 2];
+            let mut fallback = [None; 2];
+            let mut best_move = None;
+            let turn = game.positions[i].turn();
+            let pv1 = match best {
+                Some(mv) => format!("info depth 15 multipv 1 score cp {cp} pv {mv}"),
+                None => format!("info depth 15 multipv 1 score cp {cp}"),
+            };
+            record_info_line(&pv1, turn, &mut scores, &mut fallback, &mut best_move);
+            if let Some(sec) = second {
+                let pv2 = format!("info depth 15 multipv 2 score cp {sec} pv a2a3");
+                record_info_line(&pv2, turn, &mut scores, &mut fallback, &mut best_move);
+            }
+            // Extra multipv 3 line must never overwrite multipv 2.
+            record_info_line(
+                "info depth 15 multipv 3 score cp -999 pv h2h3",
+                turn,
+                &mut scores,
+                &mut fallback,
+                &mut best_move,
+            );
+            let (white_cp, white_mate) = scores[0].or(fallback[0]).unwrap();
+            parsed.push(EngineAnalysis {
+                cp: white_cp,
+                mate: white_mate,
+                best: best_move,
+                second_cp: scores[1].or(fallback[1]).map(|(c, _)| c),
+            });
+        }
+        assert_eq!(parsed.len(), game.positions.len());
+
+        let mut classes = Vec::new();
+        for i in 0..game.moves.len() {
+            let classified = classify_move(
+                &game.positions[i],
+                &game.moves[i],
+                &game.positions[i + 1],
+                i.checked_sub(1).map(|p| &game.moves[p]),
+                MoveScore {
+                    before_cp: parsed[i].cp,
+                    after_cp: parsed[i + 1].cp,
+                    second_best_cp: parsed[i].second_cp,
+                    opponent_second_best_cp: parsed[i + 1].second_cp,
+                    best_uci: parsed[i].best.as_deref(),
+                    previous_class: i.checked_sub(1).map(|p| classes[p]),
+                },
+            );
+            classes.push(classified.class);
+        }
+        let excellent = classes.iter().filter(|&&c| c == CLASS_EXCELLENT).count();
+        let good = classes.iter().filter(|&&c| c == CLASS_GOOD).count();
+        let inaccuracy = classes.iter().filter(|&&c| c == CLASS_INACCURACY).count();
+        assert!(excellent > 0, "expected Excellent > 0, got {excellent}");
+        assert!(good > 0, "expected Good > 0, got {good}");
+        assert!(inaccuracy > 0, "expected Inaccuracy > 0, got {inaccuracy}");
+        assert_ne!(classes[4], CLASS_BEST, "3. h4 must not be Best");
+        assert_ne!(classes[6], CLASS_BEST, "4. Bg5 must not be Best");
+        assert_ne!(classes[8], CLASS_BEST, "5. c3 must not be Best");
+        assert_ne!(classes[10], CLASS_BEST, "6. a4 must not be Best");
+        assert_eq!(classes[15], CLASS_BRILLIANT, "8... Bg4 !!");
+
+        // Verify Black-to-move mate inversion directly.
+        let mut s = [None; 2];
+        let mut f = [None; 2];
+        let mut b = None;
+        record_info_line(
+            "info depth 15 multipv 1 score mate 1 pv a7a8",
+            Color::Black,
+            &mut s,
+            &mut f,
+            &mut b,
+        );
+        assert_eq!(s[0], Some((-(MATE_SCORE - 1), Some(-1))));
+        assert_eq!(b.as_deref(), Some("a7a8"));
     }
 }
