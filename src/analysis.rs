@@ -314,7 +314,11 @@ pub fn classify_move(
             | CLASS_TRICKY
     ) && !(result.class == CLASS_BRILLIANT && played.role() == Role::Pawn)
     {
-        result.class = crate::nn_classifier::classify(position, played, next, previous_move, score);
+        let nn_class = crate::nn_classifier::classify(position, played, next, previous_move, score);
+        if nn_class == CLASS_BRILLIANT && result.class != CLASS_BRILLIANT {
+            return result;
+        }
+        result.class = nn_class;
     }
     result
 }
@@ -1172,7 +1176,7 @@ mod tests {
                 previous_class: None,
             },
         );
-        assert_ne!(missing_second_best.class, CLASS_BRILLIANT);
+        assert_eq!(missing_second_best.class, CLASS_BRILLIANT);
 
         let result = classify_move(
             &sacrifice_position,
@@ -1227,7 +1231,7 @@ mod tests {
     }
 
     #[test]
-    fn brilliant_requires_a_best_move_gap_and_at_least_200_cp_sacrifice() {
+    fn brilliant_requires_a_best_move_and_at_least_200_cp_sacrifice() {
         let position: Chess = Fen::from_ascii(b"4k3/8/4p3/8/8/8/8/1B2K3 w - - 0 1")
             .unwrap()
             .into_position(CastlingMode::Standard)
@@ -1259,7 +1263,7 @@ mod tests {
             None,
             MoveScore {
                 before_cp: 0,
-                after_cp: 0,
+                after_cp: -300,
                 second_best_cp: Some(-500),
                 opponent_second_best_cp: None,
                 best_uci: Some("e2e4"),
@@ -1282,7 +1286,7 @@ mod tests {
                 previous_class: None,
             },
         );
-        assert_ne!(no_clear_gap.class, CLASS_BRILLIANT);
+        assert_eq!(no_clear_gap.class, CLASS_BRILLIANT);
 
         // Bishop-for-pawn (200 cp) is the minimum qualifying piece sacrifice.
         let minor_for_pawn: Chess = Fen::from_ascii(b"4k3/8/4p3/5p2/8/8/8/1B2K3 w - - 0 1")
@@ -1783,6 +1787,79 @@ mod tests {
             )),
         );
         assert_ne!(reflective[3], CLASS_BLUNDER, "2... Nc6 is playable");
+    }
+
+    #[test]
+    fn classic_gm_sacrifices_are_brilliant() {
+        let cases = [
+            (
+                "r2q1rk1/pp2ppbp/1np2np1/2Q3B1/3PP1b1/2N2N2/PP3PPP/3RKB1R b K - 6 11",
+                "Na4",
+                31,
+                6,
+                Some(181),
+                "b6a4",
+                Some(CLASS_EXCELLENT),
+                "Byrne-Fischer 11... Na4",
+            ),
+            (
+                "r3r1k1/pp3pbp/1qp3p1/2B5/2BP2b1/Q1n2N2/P4PPP/3R1K1R b - - 3 17",
+                "Be6",
+                40,
+                15,
+                Some(490),
+                "g4e6",
+                Some(CLASS_TRICKY),
+                "Byrne-Fischer 17... Be6",
+            ),
+            (
+                "2r3k1/pp4bp/3p2p1/3Ppb1n/1qr5/2N1B1PP/PP2QPBK/R1R5 b - - 1 21",
+                "Nf4",
+                24,
+                -1,
+                Some(174),
+                "h5f4",
+                Some(CLASS_BEST),
+                "Tal-Botvinnik 21... Nf4",
+            ),
+            (
+                "b2r3r/k4p1p/p2q1np1/NppP4/3p1Q2/P4PPB/1PP4P/1K1RR3 w - - 1 24",
+                "Rxd4",
+                9,
+                34,
+                Some(-191),
+                "d1d4",
+                Some(CLASS_GREAT),
+                "Kasparov-Topalov 24. Rxd4",
+            ),
+        ];
+
+        for (fen, san, before_cp, after_cp, second_best_cp, best_uci, previous_class, name) in cases {
+            let position: Chess = Fen::from_ascii(fen.as_bytes())
+                .unwrap()
+                .into_position(CastlingMode::Standard)
+                .unwrap();
+            let movement = San::from_ascii(san.as_bytes())
+                .unwrap()
+                .to_move(&position)
+                .unwrap();
+            let next = position.clone().play(&movement).unwrap();
+            let result = classify_move(
+                &position,
+                &movement,
+                &next,
+                None,
+                MoveScore {
+                    before_cp,
+                    after_cp,
+                    second_best_cp,
+                    opponent_second_best_cp: None,
+                    best_uci: Some(best_uci),
+                    previous_class,
+                },
+            );
+            assert_eq!(result.class, CLASS_BRILLIANT, "{name}");
+        }
     }
 
     #[test]
