@@ -18,7 +18,11 @@ use shakmaty::{
 };
 #[cfg(target_os = "android")]
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::{path::PathBuf, str::FromStr, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    str::FromStr,
+    time::Instant,
+};
 
 const SQUARE_LIGHT: Color32 = Color32::from_rgb(238, 238, 210);
 const SQUARE_DARK: Color32 = Color32::from_rgb(118, 150, 86);
@@ -462,8 +466,60 @@ impl PieceTextures {
     }
 }
 
+const EMBEDDED_COACH_PORTRAIT: &[u8] = include_bytes!("../assets/coach.png");
+
+fn coach_portrait_image(
+    executable_dir: Option<&Path>,
+    config_dir: Option<&Path>,
+) -> image::DynamicImage {
+    for directory in [executable_dir, config_dir].into_iter().flatten() {
+        for name in ["coach.png", "coach.jpg"] {
+            if let Ok(bytes) = std::fs::read(directory.join(name)) {
+                if let Ok(image) = image::load_from_memory(&bytes) {
+                    return image;
+                }
+            }
+        }
+    }
+
+    image::load_from_memory(EMBEDDED_COACH_PORTRAIT).expect("valid embedded Coach portrait")
+}
+
+fn coach_portrait_texture(ctx: &Context) -> TextureHandle {
+    let executable_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+    let config_dir = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join(".config/checkmate"));
+    let rgba = coach_portrait_image(executable_dir.as_deref(), config_dir.as_deref()).to_rgba8();
+    let side = rgba.width().min(rgba.height());
+    let x = (rgba.width() - side) / 2;
+    let y = (rgba.height() - side) / 2;
+    let square = image::imageops::crop_imm(&rgba, x, y, side, side).to_image();
+    let mut portrait =
+        image::imageops::resize(&square, 128, 128, image::imageops::FilterType::Lanczos3);
+
+    for y in 0..128 {
+        for x in 0..128 {
+            let dx = x as f32 + 0.5 - 64.0;
+            let dy = y as f32 + 0.5 - 64.0;
+            let coverage = (64.0 - dx.hypot(dy)).clamp(0.0, 1.0);
+            let pixel = portrait.get_pixel_mut(x, y);
+            pixel.0[3] = (f32::from(pixel.0[3]) * coverage).round() as u8;
+        }
+    }
+
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+        [portrait.width() as usize, portrait.height() as usize],
+        portrait.as_raw(),
+    );
+    ctx.load_texture("coach_portrait", color_image, egui::TextureOptions::LINEAR)
+}
+
 pub struct CheckmateApp {
     pieces: PieceTextures,
+    coach_portrait: TextureHandle,
     engine: EngineWorker,
     engine_name: String,
     engine_ready: bool,
@@ -517,6 +573,7 @@ impl CheckmateApp {
         let (picker_tx, picker_rx) = mpsc::channel();
         let mut app = Self {
             pieces: PieceTextures::load(&cc.egui_ctx),
+            coach_portrait: coach_portrait_texture(&cc.egui_ctx),
             engine,
             engine_name: "Loading Stockfish…".into(),
             engine_ready: false,
@@ -1458,6 +1515,7 @@ impl CheckmateApp {
                     coach_bubble(
                         ui,
                         self.lang,
+                        &self.coach_portrait,
                         Some(classification.class),
                         &coach_text,
                         best_move.as_deref(),
@@ -1493,7 +1551,14 @@ impl CheckmateApp {
             } else {
                 "Analyze the game to get move-specific coaching."
             };
-            coach_bubble(ui, self.lang, None, self.lang.text(prompt), None);
+            coach_bubble(
+                ui,
+                self.lang,
+                &self.coach_portrait,
+                None,
+                self.lang.text(prompt),
+                None,
+            );
         }
         self.move_list(ui, true);
     }
@@ -2115,6 +2180,7 @@ fn label(class: usize, lang: UiLang) -> (usize, &'static str, &'static str, Colo
 fn coach_bubble(
     ui: &mut Ui,
     lang: UiLang,
+    portrait: &TextureHandle,
     class: Option<usize>,
     commentary: &str,
     best_move: Option<&str>,
@@ -2127,7 +2193,13 @@ fn coach_bubble(
 
     ui.horizontal_top(|ui| {
         let (avatar_rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-        draw_coach_avatar(ui.painter(), avatar_rect, coach_expression(class), accent);
+        draw_coach_avatar(
+            ui.painter(),
+            avatar_rect,
+            portrait,
+            coach_expression(class),
+            accent,
+        );
         ui.add_space(6.0);
 
         let bubble_w = (ui.available_width() - 6.0).max(120.0);
@@ -2172,137 +2244,31 @@ fn coach_bubble(
 fn draw_coach_avatar(
     painter: &egui::Painter,
     rect: Rect,
+    portrait: &TextureHandle,
     expression: CoachExpression,
     accent: Color32,
 ) {
     let center = rect.center();
-    let ink = Color32::from_rgb(46, 53, 65);
-    let face = Color32::from_rgb(247, 211, 171);
-    painter.circle_filled(center, 20.5, accent.linear_multiply(0.18));
-    painter.circle_stroke(center, 20.5, Stroke::new(2.0_f32, accent));
-    painter.circle_filled(center + Vec2::new(0.0, 1.0), 13.5, ink);
-    painter.circle_filled(center + Vec2::new(0.0, 1.0), 12.5, face);
-
-    let hair = [
-        Pos2::new(center.x - 12.0, center.y - 1.0),
-        Pos2::new(center.x - 10.0, center.y - 8.0),
-        Pos2::new(center.x - 5.0, center.y - 13.0),
-        Pos2::new(center.x + 2.0, center.y - 13.0),
-        Pos2::new(center.x + 9.0, center.y - 9.0),
-        Pos2::new(center.x + 12.0, center.y - 3.0),
-    ];
-    painter.add(egui::Shape::convex_polygon(
-        hair.to_vec(),
-        Color32::from_rgb(54, 72, 94),
-        Stroke::NONE,
-    ));
-
-    let left_eye = center + Vec2::new(-4.8, 0.3);
-    let right_eye = center + Vec2::new(4.8, 0.3);
-    let brow_y = center.y - 4.2;
-    let brow_stroke = Stroke::new(1.5_f32, ink);
-    let (left_brow, right_brow) = match expression {
-        CoachExpression::Cunning => (
-            (
-                Pos2::new(center.x - 7.0, brow_y - 2.5),
-                Pos2::new(center.x - 2.5, brow_y - 1.0),
-            ),
-            (
-                Pos2::new(center.x + 2.5, brow_y + 0.4),
-                Pos2::new(center.x + 7.0, brow_y - 0.2),
-            ),
-        ),
-        CoachExpression::Concerned | CoachExpression::Shocked => (
-            (
-                Pos2::new(center.x - 7.0, brow_y - 0.2),
-                Pos2::new(center.x - 2.5, brow_y + 1.8),
-            ),
-            (
-                Pos2::new(center.x + 2.5, brow_y + 1.8),
-                Pos2::new(center.x + 7.0, brow_y - 0.2),
-            ),
-        ),
-        _ => (
-            (
-                Pos2::new(center.x - 7.0, brow_y),
-                Pos2::new(center.x - 2.5, brow_y - 0.7),
-            ),
-            (
-                Pos2::new(center.x + 2.5, brow_y - 0.7),
-                Pos2::new(center.x + 7.0, brow_y),
-            ),
-        ),
+    let glow_alpha = match expression {
+        CoachExpression::Excited => 0.36,
+        CoachExpression::Confident => 0.24,
+        CoachExpression::Cunning => 0.28,
+        CoachExpression::Concerned => 0.3,
+        CoachExpression::Shocked => 0.34,
+        CoachExpression::Neutral => 0.18,
     };
-    painter.line_segment([left_brow.0, left_brow.1], brow_stroke);
-    painter.line_segment([right_brow.0, right_brow.1], brow_stroke);
-
-    match expression {
-        CoachExpression::Excited => {
-            for eye in [left_eye, right_eye] {
-                let mut points: Vec<_> = (0..10)
-                    .map(|index| {
-                        let angle = -std::f32::consts::FRAC_PI_2
-                            + index as f32 * std::f32::consts::PI / 5.0;
-                        let radius = if index % 2 == 0 { 2.7 } else { 1.25 };
-                        Pos2::new(eye.x + angle.cos() * radius, eye.y + angle.sin() * radius)
-                    })
-                    .collect();
-                points.push(points[0]);
-                let star = Color32::from_rgb(255, 190, 55);
-                painter.add(egui::Shape::line(points, Stroke::new(1.5_f32, star)));
-                painter.circle_filled(eye, 0.7, star);
-            }
-        }
-        CoachExpression::Cunning => {
-            painter.circle_filled(left_eye, 1.5, ink);
-            painter.line_segment(
-                [
-                    Pos2::new(right_eye.x - 1.8, right_eye.y + 0.4),
-                    Pos2::new(right_eye.x + 1.8, right_eye.y + 0.4),
-                ],
-                Stroke::new(1.5_f32, ink),
-            );
-        }
-        CoachExpression::Concerned | CoachExpression::Shocked => {
-            painter.circle_filled(left_eye, 1.35, ink);
-            painter.circle_filled(right_eye, 1.35, ink);
-        }
-        CoachExpression::Confident | CoachExpression::Neutral => {
-            painter.circle_filled(left_eye, 1.4, ink);
-            painter.circle_filled(right_eye, 1.4, ink);
-        }
-    }
-
-    let mouth = center + Vec2::new(0.0, 6.0);
-    match expression {
-        CoachExpression::Shocked => {
-            painter.circle_filled(mouth, 2.7, ink);
-            painter.circle_filled(mouth + Vec2::new(0.0, -0.5), 1.4, face);
-        }
-        CoachExpression::Concerned => draw_coach_curve(painter, mouth, 3.5, 2.0, false, ink),
-        CoachExpression::Excited => draw_coach_curve(painter, mouth, 5.0, 3.2, true, ink),
-        CoachExpression::Cunning => draw_coach_curve(painter, mouth, 3.2, 1.8, true, ink),
-        CoachExpression::Confident => draw_coach_curve(painter, mouth, 4.0, 2.2, true, ink),
-        CoachExpression::Neutral => draw_coach_curve(painter, mouth, 3.5, 1.7, true, ink),
-    }
-}
-
-fn draw_coach_curve(
-    painter: &egui::Painter,
-    center: Pos2,
-    half_width: f32,
-    curve: f32,
-    smile: bool,
-    color: Color32,
-) {
-    let points = (0..=8)
-        .map(|index| {
-            let x = index as f32 / 4.0 - 1.0;
-            let bend = curve * (1.0 - x * x) * if smile { 1.0 } else { -1.0 };
-            Pos2::new(center.x + x * half_width, center.y + bend)
-        })
-        .collect();
-    painter.add(egui::Shape::line(points, Stroke::new(1.7_f32, color)));
+    painter.image(
+        portrait.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    painter.circle_stroke(
+        center,
+        20.5,
+        Stroke::new(3.0_f32, accent.linear_multiply(glow_alpha)),
+    );
+    painter.circle_stroke(center, 20.5, Stroke::new(1.25_f32, accent));
 }
 
 fn draw_piece(painter: &egui::Painter, rect: Rect, pieces: &PieceTextures, piece: Piece) {
@@ -2352,6 +2318,79 @@ fn parse_immortal_eval() -> Vec<Option<EngineAnalysis>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coach_portrait_prefers_valid_overrides_and_falls_back_to_embedded_image() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "checkmate-coach-portrait-{}-{unique}",
+            std::process::id()
+        ));
+        let executable_dir = root.join("bin");
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&executable_dir).unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+
+        let encode = |color, format| {
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(16, 16, image::Rgb(color)))
+                .write_to(&mut cursor, format)
+                .unwrap();
+            cursor.into_inner()
+        };
+        let assert_color = |portrait: &image::DynamicImage, expected: [u8; 3]| {
+            let actual = portrait.to_rgb8().get_pixel(8, 8).0;
+            for channel in 0..3 {
+                assert!(actual[channel].abs_diff(expected[channel]) <= 12);
+            }
+        };
+        let red = encode([210, 25, 30], image::ImageFormat::Png);
+        let blue = encode([25, 45, 210], image::ImageFormat::Jpeg);
+        let green = encode([25, 190, 45], image::ImageFormat::Png);
+        let yellow = encode([210, 180, 25], image::ImageFormat::Jpeg);
+
+        std::fs::write(executable_dir.join("coach.png"), &red).unwrap();
+        std::fs::write(config_dir.join("coach.png"), &green).unwrap();
+        assert_color(
+            &coach_portrait_image(Some(&executable_dir), Some(&config_dir)),
+            [210, 25, 30],
+        );
+
+        std::fs::write(executable_dir.join("coach.png"), b"invalid image").unwrap();
+        std::fs::write(executable_dir.join("coach.jpg"), &blue).unwrap();
+        assert_color(
+            &coach_portrait_image(Some(&executable_dir), Some(&config_dir)),
+            [25, 45, 210],
+        );
+
+        std::fs::remove_file(executable_dir.join("coach.jpg")).unwrap();
+        assert_color(
+            &coach_portrait_image(Some(&executable_dir), Some(&config_dir)),
+            [25, 190, 45],
+        );
+
+        std::fs::write(config_dir.join("coach.png"), b"invalid image").unwrap();
+        std::fs::write(config_dir.join("coach.jpg"), &yellow).unwrap();
+        assert_color(
+            &coach_portrait_image(Some(&executable_dir), Some(&config_dir)),
+            [210, 180, 25],
+        );
+
+        std::fs::write(config_dir.join("coach.jpg"), b"invalid image").unwrap();
+        let embedded = coach_portrait_image(Some(&executable_dir), Some(&config_dir));
+        assert_eq!((embedded.width(), embedded.height()), (128, 128));
+        assert_eq!(
+            embedded.to_rgba8(),
+            image::load_from_memory(EMBEDDED_COACH_PORTRAIT)
+                .unwrap()
+                .to_rgba8()
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn language_defaults_to_english_and_toggles_all_ui_labels() {
