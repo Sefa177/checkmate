@@ -65,10 +65,10 @@ pub struct ReviewConfig {
 pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     cp_win_scale: 0.00368208,
     mate_cp: 10_000,
-    best_loss: 0.35,
-    excellent_loss: 2.0,
-    good_loss: 5.0,
-    inaccuracy_loss: 10.0,
+    best_loss: 1.2,
+    excellent_loss: 4.5,
+    good_loss: 9.0,
+    inaccuracy_loss: 16.0,
     mistake_loss: 35.0,
     blunder_material_drop_cp: 250,
     cp_clamp: 1000.0,
@@ -326,12 +326,9 @@ pub fn classify_move_legacy(
     let side = position.turn();
     let played_uci = played.to_uci(CastlingMode::Standard).to_string();
     let best_move = score.best_uci == Some(played_uci.as_str());
-    let close_second_best = score
-        .second_best_cp
-        .is_some_and(|cp| score.before_cp.abs_diff(cp) <= MULTIPV_TIE_CP as u32);
     let mut loss = move_loss(score.before_cp, score.after_cp, side);
-    if best_move || close_second_best {
-        loss.win_loss = 0.0; // Ignore horizon noise for the best move or a near-tied MultiPV line.
+    if best_move {
+        loss.win_loss = 0.0; // Ignore horizon noise only for the engine's best move.
     }
     let best = best_move || loss.win_loss <= REVIEW_CONFIG.best_loss;
     let second_best_gap = score.second_best_cp.map(|cp| {
@@ -864,15 +861,17 @@ mod tests {
     #[test]
     fn classification_thresholds_are_configured() {
         assert_eq!(classified(50.0, 50.0), CLASS_BEST);
-        assert_eq!(classified(50.0, 49.8), CLASS_BEST);
-        assert_eq!(classified(50.0, 49.5), CLASS_EXCELLENT);
-        assert_eq!(classified(50.0, 47.9), CLASS_GOOD);
-        assert_eq!(classified(50.0, 44.9), CLASS_INACCURACY);
-        assert_eq!(classified(50.0, 39.9), CLASS_MISTAKE);
-        assert_eq!(classified(50.0, 34.0), CLASS_MISTAKE);
-        assert_eq!(classified(50.0, 20.1), CLASS_MISTAKE);
+        assert_eq!(classified(50.0, 48.8), CLASS_BEST); // 1.2% <= 1.2%
+        assert_eq!(classified(50.0, 48.7), CLASS_EXCELLENT); // 1.3%
+        assert_eq!(classified(50.0, 45.6), CLASS_EXCELLENT); // 4.4%
+        assert_eq!(classified(50.0, 45.4), CLASS_GOOD); // 4.6%
+        assert_eq!(classified(50.0, 41.1), CLASS_GOOD); // 8.9%
+        assert_eq!(classified(50.0, 40.9), CLASS_INACCURACY); // 9.1%
+        assert_eq!(classified(50.0, 34.1), CLASS_INACCURACY); // 15.9%
+        assert_eq!(classified(50.0, 33.9), CLASS_MISTAKE); // 16.1%
+        assert_eq!(classified(50.0, 20.1), CLASS_MISTAKE); // 29.9%
         assert_eq!(classified(50.0, 15.0), CLASS_MISTAKE); // 34.996% < 35.0%
-        assert_eq!(classified(50.0, 14.9), CLASS_BLUNDER);
+        assert_eq!(classified(50.0, 14.9), CLASS_BLUNDER); // 35.1%
     }
 
     #[test]
@@ -903,8 +902,8 @@ mod tests {
             )
         };
 
-        // 14. Be3 blocks the ...Bxd4+ check ray; the engine eval stays balanced at -0.7
-        // (+0.6 -> -0.7), so this positional error is a Mistake rather than a Blunder.
+        // 14. Be3 blocks the ...Bxd4+ check ray; the ~12.0 win% drop (+0.6 -> -0.7)
+        // falls in the v3.0.2 Inaccuracy band (9.0 < loss <= 16.0).
         assert_eq!(
             classify_fen(
                 "r1bq1rk1/pp2ppbp/2np1np1/8/3b4/2N5/PP2B1PP/R1BQ1RK1 w - - 0 14",
@@ -913,10 +912,10 @@ mod tests {
                 -70
             )
             .class,
-            CLASS_MISTAKE
+            CLASS_INACCURACY
         );
 
-        // 27... Re4+ gives check with no material loss; the ~25 win% drop stays a Mistake.
+        // 27... Re4+ gives check with no material loss; the ~16.0 win% drop falls in Inaccuracy.
         assert_eq!(
             classify_fen(
                 "6k1/6pp/4p3/4rp2/5K2/8/5PPP/8 b - - 0 27",
@@ -925,7 +924,7 @@ mod tests {
                 180
             )
             .class,
-            CLASS_MISTAKE
+            CLASS_INACCURACY
         );
 
         // A ~30.6 win% drop (0.6 -> -3.0) stays a Mistake with mistake_loss = 35.0.
@@ -1215,11 +1214,11 @@ mod tests {
         assert_ne!(best.class, CLASS_MISTAKE);
         assert_ne!(best.class, CLASS_BLUNDER);
 
-        let close_second = classify(Some("d2d4"), Some(15));
-        assert_eq!(close_second.loss.win_loss, 0.0);
-        assert_ne!(close_second.class, CLASS_INACCURACY);
-        assert_ne!(close_second.class, CLASS_MISTAKE);
-        assert_ne!(close_second.class, CLASS_BLUNDER);
+        // A non-best move with a large drop must NOT be masked as 0% loss / Best
+        // just because PV1 and PV2 were within MULTIPV_TIE_CP of each other.
+        let non_best_drop = classify(Some("d2d4"), Some(15));
+        assert!(non_best_drop.loss.win_loss > REVIEW_CONFIG.best_loss);
+        assert_ne!(non_best_drop.class, CLASS_BEST);
     }
 
     #[test]
@@ -1693,7 +1692,7 @@ mod tests {
             classes.push(classified.class);
             acc.push(Some(classified.accuracy));
         }
-        assert_eq!(classes[26], CLASS_INACCURACY); // 14. Rdg1 $6
+        assert_eq!(classes[26], CLASS_GOOD); // 14. Rdg1 (win_loss ~6.18% in 4.5..=9.0)
         assert_eq!(classes[30], CLASS_GREAT); // 16. h5 $1
         assert_eq!(classes[40], CLASS_BRILLIANT); // 21. Rxh5 $3
         assert_eq!(classes[46], CLASS_BRILLIANT); // 24. Ndf5+ $3
@@ -1779,6 +1778,59 @@ mod tests {
             )),
         );
         assert_ne!(reflective[3], CLASS_BLUNDER, "2... Nc6 is playable");
+    }
+
+    #[test]
+    fn hafed_game_populates_excellent_good_inaccuracy_without_best_collapse() {
+        let game = crate::pgn::parse(include_str!(
+            "../data/benchmark/hafed7024552026_vs_Sefag129_2026.12.24.pgn"
+        ))
+        .unwrap();
+        let raw_evals = eval_rows(include_str!(
+            "../data/benchmark/hafed7024552026_vs_Sefag129_2026.12.24.eval"
+        ));
+        // Raw benchmark evals are side-to-move relative; convert to White-relative
+        // to match live engine evaluations passed through ui::classify_ready_moves.
+        let white_evals: Vec<(i32, Option<&str>, Option<i32>)> = raw_evals
+            .into_iter()
+            .enumerate()
+            .map(|(i, (cp, best, second))| {
+                if i % 2 == 0 {
+                    (cp, best, second)
+                } else {
+                    (-cp, best, second.map(|s| -s))
+                }
+            })
+            .collect();
+
+        let classes = classify_evaluated_game(
+            include_str!("../data/benchmark/hafed7024552026_vs_Sefag129_2026.12.24.pgn"),
+            &white_evals,
+        );
+        let excellent = classes.iter().filter(|&&c| c == CLASS_EXCELLENT).count();
+        let good = classes.iter().filter(|&&c| c == CLASS_GOOD).count();
+        let inaccuracy = classes.iter().filter(|&&c| c == CLASS_INACCURACY).count();
+        assert!(
+            excellent + good + inaccuracy > 0,
+            "expected Excellent + Good + Inaccuracy > 0 on hafed game, got {excellent}/{good}/{inaccuracy}"
+        );
+        assert!(excellent > 0, "expected Excellent > 0, got {excellent}");
+        assert!(good > 0, "expected Good > 0, got {good}");
+        assert!(inaccuracy > 0, "expected Inaccuracy > 0, got {inaccuracy}");
+        // Non-best opening deviations with tied PV1/PV2 must not collapse into Best.
+        assert_ne!(classes[4], CLASS_BEST, "3. h4 must not be Best");
+        assert_ne!(classes[8], CLASS_BEST, "5. c3 must not be Best");
+        // Key benchmark Brilliant moves stay preserved.
+        assert_eq!(classes[15], CLASS_BRILLIANT, "8... Bg4 !!");
+        assert_eq!(game.sans[15], "Bg4");
+
+        let immortal = classify_evaluated_game(
+            include_str!("../data/immortal.pgn"),
+            &eval_rows(include_str!("../data/immortal.eval")),
+        );
+        assert_eq!(immortal[40], CLASS_BRILLIANT, "21. Rxh5 !!");
+        assert_eq!(immortal[46], CLASS_BRILLIANT, "24. Ndf5+ !!");
+        assert_eq!(immortal[58], CLASS_BRILLIANT, "30. Nxf7 !!");
     }
 
     #[test]
