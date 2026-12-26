@@ -320,7 +320,55 @@ pub fn classify_move(
         }
         result.class = nn_class;
     }
+    let played_uci = played.to_uci(CastlingMode::Standard).to_string();
+    result.class = downgrade_crushing_best(result.class, position.turn(), score, &played_uci);
     result
+}
+
+/// Mate distance in plies for the mover, derived from Stockfish's `10000 - distance` encoding.
+/// `None` means the position is not a forced mate for the mover (or the opponent mates).
+fn mate_distance(cp: i32, side: Color) -> Option<i32> {
+    if cp.abs() < REVIEW_CONFIG.mate_floor_cp as i32 {
+        return None;
+    }
+    let mover_mating = (cp > 0) == (side == Color::White);
+    mover_mating.then(|| REVIEW_CONFIG.mate_cp - cp.abs())
+}
+
+/// In crushing or forced-mate positions the win% curve saturates, so non-best moves can show
+/// near-zero `win_loss` and pile up as `★ Best`. Demote meaningful centipawn concessions or
+/// delayed mates to `Excellent` (or `Good` for larger deviations).
+fn downgrade_crushing_best(
+    class: usize,
+    side: Color,
+    score: MoveScore<'_>,
+    played_uci: &str,
+) -> usize {
+    if class != CLASS_BEST || score.best_uci == Some(played_uci) {
+        return class;
+    }
+    if score.before_cp.abs() < 600 {
+        return class;
+    }
+    let sign = if side == Color::White { 1 } else { -1 };
+    let cp_loss = (i64::from(score.before_cp) - i64::from(score.after_cp)) * sign;
+    let mate_before = mate_distance(score.before_cp, side);
+    let mate_after = mate_distance(score.after_cp, side);
+    let extends_mate = match (mate_before, mate_after) {
+        (Some(before), Some(after)) => after > before + 1,
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if cp_loss < 35 && !extends_mate {
+        return class;
+    }
+    let large_deviation = cp_loss >= 120
+        || matches!((mate_before, mate_after), (Some(before), Some(after)) if after > before + 3);
+    if large_deviation {
+        CLASS_GOOD
+    } else {
+        CLASS_EXCELLENT
+    }
 }
 
 /// Rule-based teacher used to generate the synthetic training data and as a Book/NaN fallback.
@@ -1228,6 +1276,47 @@ mod tests {
         let non_best_drop = classify(Some("d2d4"), Some(15));
         assert!(non_best_drop.loss.win_loss > REVIEW_CONFIG.best_loss);
         assert_ne!(non_best_drop.class, CLASS_BEST);
+    }
+
+    #[test]
+    fn crushing_mate_extension_downgrades_non_best_from_best_to_excellent() {
+        let position = Chess::default();
+        let movement = San::from_ascii(b"e4").unwrap().to_move(&position).unwrap();
+        let next = position.clone().play(&movement).unwrap();
+        let played_uci = movement.to_uci(CastlingMode::Standard).to_string();
+        let classify = |before_cp, after_cp, best_uci| {
+            classify_move(
+                &position,
+                &movement,
+                &next,
+                None,
+                MoveScore {
+                    before_cp,
+                    after_cp,
+                    second_best_cp: Some(after_cp),
+                    opponent_second_best_cp: None,
+                    best_uci,
+                    previous_class: Some(CLASS_BEST),
+                },
+            )
+        };
+
+        // White has mate in 3 plies; e4 delays it to mate in 6 while win% stays saturated.
+        let delayed_mate = classify(9997, 9994, Some("d1h5"));
+        assert_eq!(delayed_mate.loss.win_loss, 0.0);
+        assert_eq!(delayed_mate.class, CLASS_EXCELLENT);
+
+        // The engine's own best move is never downgraded.
+        assert_eq!(classify(9997, 9997, Some(&played_uci)).class, CLASS_BEST);
+
+        // Crushing non-mate advantage: small concessions stay Best, larger ones step down
+        // even when the win% curve is saturated and win_loss is near zero.
+        assert_eq!(classify(750, 730, Some("d2d4")).class, CLASS_BEST);
+        assert_eq!(classify(1500, 1455, Some("d2d4")).loss.win_loss, 0.0);
+        assert_eq!(classify(1500, 1455, Some("d2d4")).class, CLASS_EXCELLENT);
+        assert_eq!(classify(1500, 1300, Some("d2d4")).class, CLASS_GOOD);
+        // Below the 600cp crushing threshold a small concession can remain Best.
+        assert_eq!(classify(550, 525, Some("d2d4")).class, CLASS_BEST);
     }
 
     #[test]
