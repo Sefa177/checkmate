@@ -5,7 +5,7 @@
 ![SIMD](https://img.shields.io/badge/NASM-AVX1%2FFMA3-6f42c1?style=for-the-badge)
 ![Platforms](https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20Android%20APK-1f883d?style=for-the-badge)
 ![Tests](https://img.shields.io/badge/Tests-60%2F60%20Passing-0e8a16?style=for-the-badge)
-![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)
+![License](https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge)
 
 A native, offline-first chess GUI built in Rust + egui: embedded Stockfish 19 play and duels, CAPS2 game review, a neural move classifier, an on-device Transformer coach, and full PGN/FEN analysis — on Linux, Windows, and Android.
 
