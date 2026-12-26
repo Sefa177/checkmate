@@ -1,5 +1,7 @@
 # Checkmate
 
+**Language:** [🇬🇧 English](README.md) · [🇹🇷 Türkçe](README.tr.md)
+
 ![Version](https://img.shields.io/badge/Checkmate-v4.6.2-2f6feb?style=for-the-badge)
 ![Rust](https://img.shields.io/badge/Rust-2021-dea584?style=for-the-badge&logo=rust)
 ![SIMD](https://img.shields.io/badge/NASM-AVX1%2FFMA3-6f42c1?style=for-the-badge)
