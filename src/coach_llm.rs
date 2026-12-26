@@ -1,3 +1,7 @@
+use crate::analysis::{
+    CLASS_BEST, CLASS_BLUNDER, CLASS_BOOK, CLASS_BRILLIANT, CLASS_EXCELLENT, CLASS_GOOD,
+    CLASS_GREAT, CLASS_INACCURACY, CLASS_MISS, CLASS_MISTAKE, CLASS_TRICKY,
+};
 use crate::coach_llm::train::Rng;
 use crate::kernels::{gemm_acc, gemm_at_acc, gemm_bt_acc};
 use std::fs;
@@ -770,7 +774,8 @@ pub fn coach_token(prompt: &str, allowed: &[u8]) -> u8 {
     static TOKEN_CACHE: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<(String, Vec<u8>), u8>>,
     > = std::sync::OnceLock::new();
-    let token_cache = TOKEN_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let token_cache =
+        TOKEN_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     let key = (prompt.to_owned(), allowed.to_vec());
     if let Some(token) = token_cache
         .lock()
@@ -820,17 +825,58 @@ pub fn commentary(
     center: bool,
     loss: bool,
 ) -> String {
+    let positive_class = matches!(
+        class,
+        CLASS_BRILLIANT | CLASS_GREAT | CLASS_BEST | CLASS_EXCELLENT | CLASS_GOOD | CLASS_BOOK
+    );
     let prompt = prompt(class, sacrifice, mate, fork, pin, center, loss);
-    let target = target_token(sacrifice, mate, fork, pin, center, loss);
+    let target = target_token(sacrifice, mate, fork, pin, center, loss && !positive_class);
     let token = coach_token(&prompt, &[target, b'g']);
-    let advice = match token {
-        b'm' => "gives check and keeps the response forced; look for a mating net and every defensive resource",
-        b's' => "is a purposeful sacrifice; the initiative and forcing threats must justify the material",
-        b'f' => "creates a fork against multiple targets; identify which valuable piece cannot be saved",
-        b'p' => "reinforces a pin; moving the defender would expose the king or a higher-value piece",
-        b'c' => "strengthens central control and gives your pieces more active squares",
-        b'l' => "leaves material vulnerable; check whether the opponent can win a piece with a forcing reply",
-        _ => "keeps the position playable; compare forcing checks, captures, and threats before choosing a plan",
+    let reason = match token {
+        b'm' => "keeps the attack forcing and creates a mating threat",
+        b's' => "turns the sacrifice into lasting initiative",
+        b'f' => "creates a fork against multiple targets",
+        b'p' => "reinforces a pin and restricts the defender",
+        b'c' => "strengthens central control and activates your pieces",
+        _ => match class {
+            CLASS_BRILLIANT => "turns the sacrifice into a forcing attack",
+            CLASS_GREAT => "keeps the initiative and puts the opponent under pressure",
+            CLASS_BEST => "finds the strongest continuation and keeps the position under control",
+            CLASS_EXCELLENT => "preserves the advantage while improving piece activity",
+            CLASS_GOOD => "improves piece coordination and keeps the position sound",
+            CLASS_BOOK => "develops naturally according to opening principles",
+            _ => "",
+        },
+    };
+    let advice = match class {
+        CLASS_BRILLIANT => format!("is brilliant because it {reason}"),
+        CLASS_GREAT => format!("is a great move because it {reason}"),
+        CLASS_BEST => format!("is the best move because it {reason}"),
+        CLASS_EXCELLENT => format!("is an excellent choice because it {reason}"),
+        CLASS_GOOD => format!("is a good move because it {reason}"),
+        CLASS_BOOK => format!("follows opening theory because it {reason}"),
+        CLASS_TRICKY => "sets a tricky idea; calculate forcing replies before committing".to_owned(),
+        CLASS_INACCURACY => {
+            "is imprecise; a more forcing continuation would limit the opponent's counterplay"
+                .to_owned()
+        }
+        CLASS_MISS => {
+            "misses a stronger opportunity; compare forcing checks, captures, and threats"
+                .to_owned()
+        }
+        CLASS_MISTAKE => {
+            "is a mistake; check the opponent's forcing checks, captures, and threats before committing"
+                .to_owned()
+        }
+        CLASS_BLUNDER => {
+            "is a blunder; the opponent has a decisive forcing reply, so check every check, capture, and threat"
+                .to_owned()
+        }
+        _ if token == b'l' => {
+            "leaves material vulnerable; check whether the opponent can win a piece with a forcing reply"
+                .to_owned()
+        }
+        _ => format!("keeps the position playable; {reason}"),
     };
     format!("{san} {advice}.")
 }
@@ -900,5 +946,14 @@ mod tests {
         assert_eq!(target_token(false, false, false, true, false, false), b'p');
         assert_eq!(target_token(false, false, false, false, true, false), b'c');
         assert_eq!(target_token(false, false, false, false, false, true), b'l');
+    }
+
+    #[test]
+    fn best_move_commentary_never_uses_error_or_vulnerability_warnings() {
+        let advice =
+            commentary(CLASS_BEST, "b5", false, false, false, false, false, true).to_lowercase();
+        assert!(advice.contains("b5 is the best move because it"));
+        assert!(!advice.contains("vulnerable"));
+        assert!(!advice.contains("mistake"));
     }
 }

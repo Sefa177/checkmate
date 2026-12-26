@@ -163,21 +163,67 @@ fn localized_coach(lang: UiLang, commentary: &str) -> String {
         return commentary.to_owned();
     };
     let advice = advice.strip_suffix('.').unwrap_or(advice);
+    if let Some((prefix, reason)) = advice.split_once(" because it ") {
+        let translated_prefix = match prefix {
+            "is brilliant" => "harika bir hamledir; çünkü",
+            "is a great move" => "çok güçlü bir hamledir; çünkü",
+            "is the best move" => "en iyi hamledir; çünkü",
+            "is an excellent choice" => "çok iyi bir tercihtir; çünkü",
+            "is a good move" => "sağlam bir hamledir; çünkü",
+            "follows opening theory" => "açılış teorisine uygundur; çünkü",
+            _ => return commentary.to_owned(),
+        };
+        let translated_reason = match reason {
+            "keeps the attack forcing and creates a mating threat" => {
+                "atağı zorlayıcı tutar ve mat tehdidi oluşturur"
+            }
+            "turns the sacrifice into lasting initiative" => {
+                "fedayı kalıcı bir inisiyatife dönüştürür"
+            }
+            "creates a fork against multiple targets" => "birden fazla hedefe çatal atar",
+            "reinforces a pin and restricts the defender" => {
+                "açmazı güçlendirir ve savunucuyu kısıtlar"
+            }
+            "strengthens central control and activates your pieces" => {
+                "merkez kontrolünü güçlendirir ve taşlarınızı etkinleştirir"
+            }
+            "turns the sacrifice into a forcing attack" => {
+                "fedayı zorlayıcı bir saldırıya dönüştürür"
+            }
+            "keeps the initiative and puts the opponent under pressure" => {
+                "inisiyatifi korur ve rakibi baskı altında tutar"
+            }
+            "finds the strongest continuation and keeps the position under control" => {
+                "en güçlü devam yolunu bulur ve konumu kontrol altında tutar"
+            }
+            "preserves the advantage while improving piece activity" => {
+                "taş etkinliğini artırırken üstünlüğü korur"
+            }
+            "improves piece coordination and keeps the position sound" => {
+                "taş koordinasyonunu geliştirir ve konumu sağlam tutar"
+            }
+            "develops naturally according to opening principles" => {
+                "açılış ilkelerine uygun doğal bir gelişim sağlar"
+            }
+            _ => return commentary.to_owned(),
+        };
+        return format!("{san} {translated_prefix} {translated_reason}.");
+    }
     let translated = match advice {
-        "gives check and keeps the response forced; look for a mating net and every defensive resource" =>
-            "şah çekip yanıtı zorluyor; mat ağı ve tüm savunma olanaklarını hesaplayın",
-        "is a purposeful sacrifice; the initiative and forcing threats must justify the material" =>
-            "amaçlı bir fedadır; inisiyatif ve zorlayıcı tehditler verilen materyali haklı çıkarmalı",
         "creates a fork against multiple targets; identify which valuable piece cannot be saved" =>
             "birden fazla hedefe çatal atıyor; hangi değerli taşın kurtarılamayacağını belirleyin",
-        "reinforces a pin; moving the defender would expose the king or a higher-value piece" =>
-            "açmazı güçlendiriyor; savunucunun oynaması şahı ya da daha değerli bir taşı açığa çıkarır",
-        "strengthens central control and gives your pieces more active squares" =>
-            "merkez kontrolünü güçlendiriyor ve taşlarınıza daha etkin kareler kazandırıyor",
         "leaves material vulnerable; check whether the opponent can win a piece with a forcing reply" =>
             "materyali savunmasız bırakıyor; rakibin zorlayıcı bir yanıtla taş kazanıp kazanamayacağını kontrol edin",
-        "keeps the position playable; compare forcing checks, captures, and threats before choosing a plan" =>
-            "konumu oynanabilir tutuyor; planınızı seçmeden önce zorlayıcı şahları, alışları ve tehditleri karşılaştırın",
+        "sets a tricky idea; calculate forcing replies before committing" =>
+            "taktik bir fikir hazırlar; karar vermeden önce zorlayıcı yanıtları hesaplayın",
+        "is imprecise; a more forcing continuation would limit the opponent's counterplay" =>
+            "tam isabetli değildir; daha zorlayıcı bir devam yolu rakibin karşı oyununu sınırlardı",
+        "misses a stronger opportunity; compare forcing checks, captures, and threats" =>
+            "daha güçlü bir fırsatı kaçırır; zorlayıcı şahları, alışları ve tehditleri karşılaştırın",
+        "is a mistake; check the opponent's forcing checks, captures, and threats before committing" =>
+            "bir hatadır; karar vermeden önce rakibin zorlayıcı şahlarını, alışlarını ve tehditlerini kontrol edin",
+        "is a blunder; the opponent has a decisive forcing reply, so check every check, capture, and threat" =>
+            "büyük hatadır; rakibin belirleyici bir zorlayıcı yanıtı vardır, bu yüzden her şahı, alışı ve tehdidi kontrol edin",
         _ => return commentary.to_owned(),
     };
     format!("{san} {translated}.")
@@ -2295,140 +2341,27 @@ fn draw_coach_avatar(
         Stroke::new(3.0_f32, glow.linear_multiply(glow_alpha)),
     );
     painter.circle_stroke(center, 20.5, Stroke::new(1.25_f32, accent));
-    draw_coach_reaction_badge(painter, rect, expression, accent);
-}
-
-fn draw_coach_reaction_badge(
-    painter: &egui::Painter,
-    rect: Rect,
-    expression: CoachExpression,
-    accent: Color32,
-) {
-    let center = Pos2::new(rect.right() - 9.0, rect.bottom() - 9.0);
-    let dark = Color32::from_rgb(34, 39, 49);
-    let skin = Color32::from_rgb(245, 215, 176);
-    painter.circle_filled(center, 8.5, dark);
-    painter.circle_stroke(center, 8.5, Stroke::new(1.0_f32, accent));
-    painter.circle_filled(center, 5.7, skin);
-    painter.circle_stroke(center, 5.7, Stroke::new(0.7_f32, dark));
-
-    match expression {
-        CoachExpression::Excited => {
-            let gold = Color32::from_rgb(255, 195, 40);
-            draw_coach_star(painter, center + Vec2::new(-2.2, -1.7), 1.8, 0.8, gold);
-            draw_coach_star(painter, center + Vec2::new(2.2, -1.7), 1.8, 0.8, gold);
-            draw_coach_badge_curve(painter, center, true, dark);
-            draw_coach_star(painter, center + Vec2::new(5.5, -5.2), 1.6, 0.55, gold);
-        }
-        CoachExpression::Confident => {
-            for eye in [-2.0, 2.0] {
-                painter.circle_filled(center + Vec2::new(eye, -1.5), 0.75, dark);
-            }
-            draw_coach_badge_curve(painter, center, true, dark);
-        }
-        CoachExpression::Cunning => {
-            painter.circle_filled(center + Vec2::new(-2.2, -1.4), 0.8, dark);
-            painter.line_segment(
-                [center + Vec2::new(1.3, -1.4), center + Vec2::new(3.1, -1.4)],
-                Stroke::new(1.0_f32, dark),
-            );
-            painter.line_segment(
-                [center + Vec2::new(0.8, -3.1), center + Vec2::new(3.2, -4.1)],
-                Stroke::new(1.0_f32, dark),
-            );
-            draw_coach_badge_curve(painter, center, true, dark);
-        }
-        CoachExpression::Concerned => {
-            for eye in [-2.0, 2.0] {
-                painter.circle_filled(center + Vec2::new(eye, -1.1), 0.8, dark);
-            }
-            painter.line_segment(
-                [
-                    center + Vec2::new(-3.4, -3.0),
-                    center + Vec2::new(-1.3, -2.4),
-                ],
-                Stroke::new(1.0_f32, dark),
-            );
-            painter.line_segment(
-                [center + Vec2::new(1.3, -2.4), center + Vec2::new(3.4, -3.0)],
-                Stroke::new(1.0_f32, dark),
-            );
-            draw_coach_badge_curve(painter, center, false, dark);
-            painter.circle_filled(center + Vec2::new(4.5, -4.2), 1.0, Color32::LIGHT_BLUE);
-        }
-        CoachExpression::Shocked => {
-            for eye in [-2.1, 2.1] {
-                painter.circle_filled(center + Vec2::new(eye, -1.6), 1.0, dark);
-            }
-            painter.circle_stroke(
-                center + Vec2::new(0.0, 2.4),
-                1.35,
-                Stroke::new(1.0_f32, dark),
-            );
-            let hand = Color32::from_rgb(255, 231, 190);
-            painter.line_segment(
-                [
-                    center + Vec2::new(-3.4, -4.0),
-                    center + Vec2::new(3.4, -4.0),
-                ],
-                Stroke::new(1.5_f32, hand),
-            );
-            for finger_x in [-2.0, 0.0, 2.0] {
-                painter.line_segment(
-                    [
-                        center + Vec2::new(finger_x, -4.0),
-                        center + Vec2::new(finger_x + 0.4, -5.2),
-                    ],
-                    Stroke::new(1.0_f32, hand),
-                );
-            }
-        }
-        CoachExpression::Neutral => {
-            for eye in [-2.0, 2.0] {
-                painter.circle_filled(center + Vec2::new(eye, -1.3), 0.7, dark);
-            }
-            painter.line_segment(
-                [center + Vec2::new(-2.0, 2.1), center + Vec2::new(2.0, 2.1)],
-                Stroke::new(0.9_f32, dark),
-            );
-        }
+    if let Some(class) = class {
+        draw_coach_class_badge(painter, rect, class);
     }
 }
 
-fn draw_coach_star(
-    painter: &egui::Painter,
-    center: Pos2,
-    outer_radius: f32,
-    inner_radius: f32,
-    color: Color32,
-) {
-    let points = (0..10)
-        .map(|index| {
-            let angle = -std::f32::consts::FRAC_PI_2 + index as f32 * std::f32::consts::PI / 5.0;
-            let radius = if index % 2 == 0 {
-                outer_radius
-            } else {
-                inner_radius
-            };
-            center + Vec2::new(angle.cos() * radius, angle.sin() * radius)
-        })
-        .collect();
-    painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
-}
-
-fn draw_coach_badge_curve(painter: &egui::Painter, center: Pos2, smile: bool, color: Color32) {
-    let points = (0..=4)
-        .map(|index| {
-            let x = index as f32 - 2.0;
-            let y = if smile {
-                2.8 - 0.45 * x * x
-            } else {
-                1.0 + 0.45 * x * x
-            };
-            center + Vec2::new(x, y)
-        })
-        .collect();
-    painter.add(egui::Shape::line(points, Stroke::new(1.0_f32, color)));
+fn draw_coach_class_badge(painter: &egui::Painter, rect: Rect, class: usize) {
+    let (_, _, symbol, color) = label(class, UiLang::English);
+    let badge_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - 22.0, rect.bottom() - 22.0),
+        Vec2::splat(22.0),
+    );
+    let dark = Color32::from_rgb(25, 29, 36);
+    painter.rect_filled(badge_rect, 4.0, dark);
+    painter.rect_filled(badge_rect.shrink(1.5), 3.0, color);
+    painter.text(
+        badge_rect.center(),
+        Align2::CENTER_CENTER,
+        symbol,
+        FontId::proportional(11.5),
+        dark,
+    );
 }
 
 fn draw_piece(painter: &egui::Painter, rect: Rect, pieces: &PieceTextures, piece: Piece) {
