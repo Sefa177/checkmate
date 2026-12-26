@@ -18,6 +18,7 @@ struct Scenario {
     second_best_cp: Option<i32>,
     sacrifice_cp: i32,
     pawn_move: bool,
+    is_mate: bool,
     mate: bool,
     fork: bool,
     pin: bool,
@@ -35,6 +36,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(-250),
         sacrifice_cp: 500,
         pawn_move: true,
+        is_mate: false,
         mate: false,
         fork: false,
         pin: true,
@@ -50,6 +52,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(-120),
         sacrifice_cp: 900,
         pawn_move: false,
+        is_mate: false,
         mate: true,
         fork: false,
         pin: false,
@@ -65,6 +68,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(-400),
         sacrifice_cp: 300,
         pawn_move: false,
+        is_mate: false,
         mate: true,
         fork: true,
         pin: false,
@@ -80,6 +84,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(90),
         sacrifice_cp: 300,
         pawn_move: false,
+        is_mate: false,
         mate: false,
         fork: true,
         pin: true,
@@ -95,6 +100,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(120),
         sacrifice_cp: 0,
         pawn_move: false,
+        is_mate: false,
         mate: false,
         fork: false,
         pin: false,
@@ -109,6 +115,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(5),
         sacrifice_cp: 0,
         pawn_move: true,
+        is_mate: false,
         mate: false,
         fork: false,
         pin: false,
@@ -124,6 +131,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(-100),
         sacrifice_cp: 0,
         pawn_move: false,
+        is_mate: false,
         mate: true,
         fork: false,
         pin: true,
@@ -138,6 +146,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(-350),
         sacrifice_cp: 0,
         pawn_move: false,
+        is_mate: false,
         mate: false,
         fork: false,
         pin: true,
@@ -152,6 +161,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(-20),
         sacrifice_cp: 0,
         pawn_move: false,
+        is_mate: false,
         mate: true,
         fork: true,
         pin: false,
@@ -166,6 +176,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(-80),
         sacrifice_cp: 200,
         pawn_move: false,
+        is_mate: false,
         mate: false,
         fork: true,
         pin: true,
@@ -180,6 +191,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(45),
         sacrifice_cp: 0,
         pawn_move: false,
+        is_mate: false,
         mate: false,
         fork: false,
         pin: false,
@@ -194,6 +206,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(35),
         sacrifice_cp: 0,
         pawn_move: true,
+        is_mate: false,
         mate: false,
         fork: false,
         pin: false,
@@ -208,6 +221,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(295),
         sacrifice_cp: 0,
         pawn_move: false,
+        is_mate: false,
         mate: false,
         fork: false,
         pin: false,
@@ -222,6 +236,7 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(20),
         sacrifice_cp: 0,
         pawn_move: false,
+        is_mate: false,
         mate: false,
         fork: false,
         pin: true,
@@ -236,6 +251,38 @@ const SCENARIOS: &[Scenario] = &[
         second_best_cp: Some(10),
         sacrifice_cp: 0,
         pawn_move: true,
+        is_mate: false,
+        mate: false,
+        fork: false,
+        pin: false,
+        center: false,
+        loss: false,
+    },
+    // Clean opening theory: center claims and natural development, never tactical mate claims.
+    Scenario {
+        name: "BOOK_CENTER_PAWN",
+        class: CLASS_BOOK,
+        before_cp: 0,
+        after_cp: 12,
+        second_best_cp: None,
+        sacrifice_cp: 0,
+        pawn_move: true,
+        is_mate: false,
+        mate: false,
+        fork: false,
+        pin: false,
+        center: true,
+        loss: false,
+    },
+    Scenario {
+        name: "BOOK_DEVELOPMENT",
+        class: CLASS_BOOK,
+        before_cp: 0,
+        after_cp: 5,
+        second_best_cp: None,
+        sacrifice_cp: 0,
+        pawn_move: false,
+        is_mate: false,
         mate: false,
         fork: false,
         pin: false,
@@ -243,17 +290,33 @@ const SCENARIOS: &[Scenario] = &[
         loss: false,
     },
     Scenario {
-        name: "BOOK_DEVELOPMENT",
+        name: "BOOK_CENTER_DEVELOPMENT",
         class: CLASS_BOOK,
         before_cp: 0,
-        after_cp: 0,
+        after_cp: 8,
         second_best_cp: None,
         sacrifice_cp: 0,
         pawn_move: false,
+        is_mate: false,
         mate: false,
         fork: false,
         pin: false,
         center: true,
+        loss: false,
+    },
+    Scenario {
+        name: "BOOK_SOLID_SETUP",
+        class: CLASS_BOOK,
+        before_cp: 0,
+        after_cp: 4,
+        second_best_cp: None,
+        sacrifice_cp: 0,
+        pawn_move: true,
+        is_mate: false,
+        mate: false,
+        fork: false,
+        pin: false,
+        center: false,
         loss: false,
     },
 ];
@@ -288,24 +351,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let loss = flags & 32 != 0;
             let prompt = coach_llm::prompt(class, sacrifice, mate, fork, pin, center, loss);
             corpus.extend_from_slice(prompt.as_bytes());
-            corpus.push(coach_llm::target_token(
-                sacrifice, mate, fork, pin, center, loss,
-            ));
+            let target = if class == CLASS_BOOK {
+                if center {
+                    b'c'
+                } else {
+                    b'b'
+                }
+            } else {
+                coach_llm::target_token(sacrifice, mate, fork, pin, center, loss)
+            };
+            corpus.push(target);
             corpus.push(b'\n');
         }
     }
 
     // Enriched contextual examples: both sides, 16 tactical flag combinations,
     // and three second-best gap offsets for every named coaching archetype.
+    // Book examples stay on clean center/development signals with no tactical or mate flags.
     for scenario in SCENARIOS {
+        let is_book = scenario.class == CLASS_BOOK;
         for side in [Color::White, Color::Black] {
             for flags in 0..16 {
-                for offset in [-30, 0, 30] {
+                for offset in if is_book { [-4, 0, 4] } else { [-30, 0, 30] } {
                     let before_cp = mirror_cp(scenario.before_cp, side);
                     let after_cp = mirror_cp(scenario.after_cp, side);
-                    let second_best_cp = scenario
-                        .second_best_cp
-                        .map(|cp| mirror_cp(cp.saturating_add(offset), side));
+                    let second_best_cp = if is_book {
+                        None
+                    } else {
+                        scenario
+                            .second_best_cp
+                            .map(|cp| mirror_cp(cp.saturating_add(offset), side))
+                    };
                     let before_win = analysis::player_win_pct(f64::from(before_cp), side);
                     let after_win = analysis::player_win_pct(f64::from(after_cp), side);
                     let context = CoachContext {
@@ -315,14 +391,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         after_cp,
                         second_best_cp,
                         sacrifice_cp: scenario.sacrifice_cp,
-                        pawn_move: scenario.pawn_move,
+                        pawn_move: if is_book {
+                            flags & 2 != 0
+                        } else {
+                            scenario.pawn_move
+                        },
                         win_loss: (before_win - after_win).max(0.0),
                         side,
-                        mate: scenario.mate || flags & 1 != 0,
-                        fork: scenario.fork || flags & 2 != 0,
-                        pin: scenario.pin || flags & 4 != 0,
-                        center: scenario.center || flags & 8 != 0,
-                        loss: scenario.loss || (flags & 1 != 0 && scenario.class == CLASS_BLUNDER),
+                        is_mate: scenario.is_mate,
+                        mate: if is_book {
+                            false
+                        } else {
+                            scenario.mate || flags & 1 != 0
+                        },
+                        fork: if is_book {
+                            false
+                        } else {
+                            scenario.fork || flags & 2 != 0
+                        },
+                        pin: if is_book {
+                            false
+                        } else {
+                            scenario.pin || flags & 4 != 0
+                        },
+                        center: if is_book {
+                            flags & 1 != 0
+                        } else {
+                            scenario.center || flags & 8 != 0
+                        },
+                        loss: if is_book {
+                            false
+                        } else {
+                            scenario.loss || (flags & 1 != 0 && scenario.class == CLASS_BLUNDER)
+                        },
                     };
                     push_example(&mut corpus, &context);
                 }

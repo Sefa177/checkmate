@@ -211,6 +211,12 @@ fn localized_coach(lang: UiLang, commentary: &str) -> String {
             "develops naturally according to opening principles" => {
                 "açılış ilkelerine uygun doğal bir gelişim sağlar"
             }
+            "stakes a claim in the center and opens lines for piece development" => {
+                "merkezde yer edinir ve taş gelişimine hatlar açar"
+            }
+            "brings pieces toward active squares and prepares a solid opening setup" => {
+                "taşları etkin karelere yönlendirir ve sağlam bir açılış düzeni hazırlar"
+            }
             _ => return commentary.to_owned(),
         };
         return format!("{san} {translated_prefix} {translated_reason}.");
@@ -234,6 +240,10 @@ fn localized_coach(lang: UiLang, commentary: &str) -> String {
             "sağlam bir hamledir; çünkü taş koordinasyonunu geliştirir ve konumu sağlam tutar",
         "follows opening theory because it develops naturally according to opening principles" =>
             "açılış teorisine uygundur; çünkü açılış ilkelerine uygun doğal bir gelişim sağlar",
+        "follows opening theory because it stakes a claim in the center and opens lines for piece development" =>
+            "açılış teorisine uygundur; çünkü merkezde yer edinir ve taş gelişimine hatlar açar",
+        "follows opening theory because it brings pieces toward active squares and prepares a solid opening setup" =>
+            "açılış teorisine uygundur; çünkü taşları etkin karelere yönlendirir ve sağlam bir açılış düzeni hazırlar",
         "creates a fork against multiple targets; identify which valuable piece cannot be saved" =>
             "birden fazla hedefe çatal atıyor; hangi değerli taşın kurtarılamayacağını belirleyin",
         "leaves material vulnerable; check whether the opponent can win a piece with a forcing reply" =>
@@ -1687,6 +1697,9 @@ impl CheckmateApp {
                         pawn_move: movement.role() == Role::Pawn,
                         win_loss: classification.loss.win_loss,
                         side: position.turn(),
+                        is_mate: self.analysis_results[played + 1]
+                            .as_ref()
+                            .is_some_and(|result| result.mate.is_some()),
                         mate: next.is_check(),
                         fork,
                         pin,
@@ -2759,6 +2772,7 @@ mod tests {
             pawn_move: true,
             win_loss: 0.0,
             side: Color::White,
+            is_mate: false,
             mate: false,
             fork: false,
             pin: true,
@@ -2775,6 +2789,7 @@ mod tests {
             pawn_move: false,
             win_loss: 40.0,
             side: Color::White,
+            is_mate: false,
             mate: false,
             fork: false,
             pin: false,
@@ -2797,6 +2812,47 @@ mod tests {
         assert!(hidden_tr.contains("mat ağına"));
         assert!(flip_tr.starts_with("Qd5 oyunu tersine çeviren büyük hatadır;"));
         assert!(flip_tr.contains("değerlendirme çubuğunu rakibe devreder"));
+    }
+
+    #[test]
+    fn book_e4_commentary_stays_on_opening_theory_without_mating_threat() {
+        // 1. e4: equal opening, pawn to the center, no mate score.
+        let e4 = CoachContext {
+            class: CLASS_BOOK,
+            san: "e4",
+            before_cp: 0,
+            after_cp: 12,
+            second_best_cp: None,
+            sacrifice_cp: 0,
+            pawn_move: true,
+            win_loss: 0.0,
+            side: Color::White,
+            is_mate: false,
+            mate: false,
+            fork: false,
+            pin: false,
+            center: true,
+            loss: false,
+        };
+        let en = coach_llm::commentary_for_context(&e4);
+        let tr = localized_coach(UiLang::Turkish, &en);
+        assert!(en.starts_with("e4 follows opening theory because it"));
+        assert!(
+            en.contains("center")
+                || en.contains("opening principles")
+                || en.contains("active squares")
+        );
+        assert!(tr.starts_with("e4 açılış teorisine uygundur; çünkü"));
+        for forbidden in ["mating threat", "mat tehdidi", "keeps the attack forcing"] {
+            assert!(
+                !en.contains(forbidden),
+                "EN Book emitted '{forbidden}': {en}"
+            );
+            assert!(
+                !tr.contains(forbidden),
+                "TR Book emitted '{forbidden}': {tr}"
+            );
+        }
     }
 
     #[test]

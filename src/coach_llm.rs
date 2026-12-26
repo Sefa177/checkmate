@@ -843,6 +843,9 @@ impl ReactionIntensity {
     }
 }
 
+/// Minimum absolute evaluation indicating a real engine mate score, not a mere check.
+pub const MATE_SCORE_FLOOR: i32 = 900;
+
 /// Enriched per-move context shared by the hybrid Coach LLM and the UI reaction.
 /// Evaluations (`before_cp`, `after_cp`, `second_best_cp`) are White-relative centipawns;
 /// `side` is the color that played the move.
@@ -857,6 +860,8 @@ pub struct CoachContext<'a> {
     pub pawn_move: bool,
     pub win_loss: f64,
     pub side: Color,
+    /// Engine-reported mate score on the resulting position (not merely a check).
+    pub is_mate: bool,
     pub mate: bool,
     pub fork: bool,
     pub pin: bool,
@@ -878,6 +883,12 @@ impl<'a> CoachContext<'a> {
         self.second_best_cp.map_or(0.0, |cp| {
             (self.before_win_pct() - player_win_pct(f64::from(cp), self.side)).max(0.0)
         })
+    }
+
+    /// True only for a real engine mate score (`is_mate` or `|after_cp| >= 900`).
+    /// A check (`mate`) is not enough to claim a mating threat.
+    pub fn has_mate_score(&self) -> bool {
+        self.is_mate || self.after_cp.abs() >= MATE_SCORE_FLOOR
     }
 
     /// 3 = eval-bar flip, 2 = winning, 1 = already difficult, 0 = balanced.
@@ -943,7 +954,7 @@ pub fn prompt_enriched(ctx: &CoachContext<'_>) -> String {
         class_char(ctx.class),
         reaction_intensity(ctx).code(),
         u8::from(ctx.sacrifice_cp >= 200 || ctx.loss),
-        u8::from(ctx.mate),
+        u8::from(ctx.has_mate_score()),
         u8::from(ctx.fork),
         u8::from(ctx.pin),
         u8::from(ctx.center),
@@ -963,7 +974,10 @@ pub fn target_enriched(ctx: &CoachContext<'_>) -> u8 {
         ReactionIntensity::GameFlipBlunder => b'v',
         ReactionIntensity::SlipBlunder => b'r',
         ReactionIntensity::Balanced => {
-            if ctx.mate {
+            if ctx.class == CLASS_BOOK {
+                return if ctx.center { b'c' } else { b'b' };
+            }
+            if ctx.has_mate_score() {
                 return b'm';
             }
             match ctx.class {
@@ -984,7 +998,6 @@ pub fn target_enriched(ctx: &CoachContext<'_>) -> u8 {
                     }
                 }
                 CLASS_EXCELLENT | CLASS_GOOD => b'e',
-                CLASS_BOOK => b'b',
                 CLASS_TRICKY => b'u',
                 CLASS_INACCURACY => b'a',
                 CLASS_MISS => b'q',
@@ -1005,14 +1018,21 @@ pub const ALL_TARGETS: &[u8] = b"htvroiemsfpcaqkulbg";
 
 fn allowed_targets(class: usize) -> &'static [u8] {
     match class {
-        CLASS_BRILLIANT | CLASS_GREAT | CLASS_BEST | CLASS_EXCELLENT | CLASS_GOOD | CLASS_BOOK => {
-            b"htoiemsfpbceg"
+        CLASS_BOOK => b"bce",
+        CLASS_BRILLIANT | CLASS_GREAT | CLASS_BEST | CLASS_EXCELLENT | CLASS_GOOD => {
+            b"htoiemsfpceg"
         }
         CLASS_TRICKY => b"ufmpsclg",
         _ => b"vrakqlmfpscug",
     }
 }
 
+const BOOK_THEORY_ADVICE: &str =
+    "follows opening theory because it develops naturally according to opening principles";
+const BOOK_CENTER_ADVICE: &str =
+    "follows opening theory because it stakes a claim in the center and opens lines for piece development";
+const BOOK_DEVELOPMENT_ADVICE: &str =
+    "follows opening theory because it brings pieces toward active squares and prepares a solid opening setup";
 const DRAMATIC_BRILLIANT_ADVICE: &str = "is a hidden masterpiece; it looks like a blunder at first glance, but it is the only winning move and drags the opponent into a helpless mating net";
 const CLEAN_BRILLIANT_ADVICE: &str =
     "is a brilliant tactical sacrifice; it turns the offered material into a sharp, forcing attack";
@@ -1020,6 +1040,13 @@ const GAME_FLIP_BLUNDER_ADVICE: &str = "is a game-flipping blunder; it turns a w
 const SLIP_BLUNDER_ADVICE: &str = "is a blunder in an already difficult position; regroup, shield the king, and search for forcing defensive resources";
 
 fn contextual_advice(class: usize, token: u8) -> String {
+    if class == CLASS_BOOK {
+        return match token {
+            b'c' => BOOK_CENTER_ADVICE.to_owned(),
+            b'e' => BOOK_DEVELOPMENT_ADVICE.to_owned(),
+            _ => BOOK_THEORY_ADVICE.to_owned(),
+        };
+    }
     let positive_class = matches!(
         class,
         CLASS_BRILLIANT | CLASS_GREAT | CLASS_BEST | CLASS_EXCELLENT | CLASS_GOOD | CLASS_BOOK
@@ -1118,7 +1145,14 @@ pub fn commentary_for_context(ctx: &CoachContext<'_>) -> String {
         (ReactionIntensity::SlipBlunder, _) => SLIP_BLUNDER_ADVICE.to_owned(),
         _ => contextual_advice(ctx.class, token),
     };
-    format!("{} {advice}.", ctx.san)
+    let text = format!("{} {advice}.", ctx.san);
+    // Safety lock: tactical mating language is only permitted with a real mate score.
+    const MATE_ONLY_PHRASES: [&str; 3] =
+        ["mating threat", "mat tehdidi", "keeps the attack forcing"];
+    if ctx.has_mate_score() || !MATE_ONLY_PHRASES.iter().any(|p| text.contains(p)) {
+        return text;
+    }
+    format!("{} {}.", ctx.san, contextual_advice(ctx.class, b'g'))
 }
 
 pub fn commentary(
@@ -1135,6 +1169,7 @@ pub fn commentary(
         class,
         CLASS_BRILLIANT | CLASS_GREAT | CLASS_BEST | CLASS_EXCELLENT | CLASS_GOOD | CLASS_BOOK
     );
+    let mate = mate && class != CLASS_BOOK;
     let prompt = prompt(class, sacrifice, mate, fork, pin, center, loss);
     let target = target_token(sacrifice, mate, fork, pin, center, loss && !positive_class);
     let token = coach_token(&prompt, &[target, b'g']);
@@ -1285,6 +1320,7 @@ mod tests {
             pawn_move,
             win_loss: (before_win - after_win).max(0.0),
             side,
+            is_mate: false,
             mate: false,
             fork: false,
             pin: true,
@@ -1364,5 +1400,94 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn book_opening_move_never_claims_mating_threat_or_forcing_attack() {
+        let mut book = context(CLASS_BOOK, "e4", 0, 12, None, 0, true);
+        book.center = true;
+        book.mate = true; // a check-like flag must still not trigger tactical Book language
+        assert_eq!(book.has_mate_score(), false);
+        assert_eq!(target_enriched(&book), b'c');
+        let text = commentary_for_context(&book);
+        assert!(text.starts_with("e4 follows opening theory because it"));
+        assert!(
+            text.contains("center")
+                || text.contains("opening principles")
+                || text.contains("active squares")
+        );
+        for forbidden in ["mating threat", "mat tehdidi", "keeps the attack forcing"] {
+            assert!(
+                !text.contains(forbidden),
+                "Book emitted '{forbidden}': {text}"
+            );
+        }
+
+        // Even with an actual mate score, Book stays on clean theory/development wording.
+        book.is_mate = true;
+        assert!(book.has_mate_score());
+        assert_ne!(target_enriched(&book), b'm');
+        let book_mate_text = commentary_for_context(&book);
+        assert!(book_mate_text.starts_with("e4 follows opening theory because it"));
+        for forbidden in ["mating threat", "mat tehdidi", "keeps the attack forcing"] {
+            assert!(
+                !book_mate_text.contains(forbidden),
+                "Book emitted '{forbidden}': {book_mate_text}"
+            );
+        }
+
+        // Development and theory tokens also produce clean opening sentences.
+        for token in b"bce" {
+            let advice = contextual_advice(CLASS_BOOK, *token);
+            assert!(advice.starts_with("follows opening theory because it"));
+            assert!(!advice.contains("mating threat"));
+            assert!(!advice.contains("keeps the attack forcing"));
+        }
+        let legacy = commentary(CLASS_BOOK, "e4", false, true, false, false, true, false);
+        assert!(legacy.starts_with("e4 follows opening theory because it"));
+        assert!(!legacy.contains("mating threat"));
+        assert!(!legacy.contains("keeps the attack forcing"));
+    }
+
+    #[test]
+    fn mating_threat_requires_real_mate_score() {
+        // No mate score: a tactical check flag must never produce mating-threat language.
+        for class in [
+            CLASS_BRILLIANT,
+            CLASS_GREAT,
+            CLASS_BEST,
+            CLASS_EXCELLENT,
+            CLASS_GOOD,
+            CLASS_BOOK,
+            CLASS_TRICKY,
+            CLASS_INACCURACY,
+            CLASS_MISS,
+            CLASS_MISTAKE,
+            CLASS_BLUNDER,
+        ] {
+            let mut ctx = context(class, "Qh5", 120, 180, Some(110), 0, false);
+            ctx.mate = true;
+            assert!(!ctx.has_mate_score());
+            assert_ne!(target_enriched(&ctx), b'm');
+            let text = commentary_for_context(&ctx);
+            for forbidden in ["mating threat", "mat tehdidi", "keeps the attack forcing"] {
+                assert!(
+                    !text.contains(forbidden),
+                    "class {class} emitted '{forbidden}' without mate score: {text}"
+                );
+            }
+        }
+
+        // A real mate score (is_mate or |after_cp| >= 900) unlocks the mate explanation.
+        let mut mate_flag = context(CLASS_BEST, "Qh7#", 120, 9_100, Some(110), 0, false);
+        mate_flag.is_mate = true;
+        assert!(mate_flag.has_mate_score());
+        assert_eq!(target_enriched(&mate_flag), b'm');
+        assert!(contextual_advice(CLASS_BEST, b'm').contains("mating threat"));
+
+        let mut mate_cp = context(CLASS_GREAT, "Qh7#", 120, 920, Some(110), 0, false);
+        mate_cp.mate = true;
+        assert!(mate_cp.has_mate_score());
+        assert_eq!(target_enriched(&mate_cp), b'm');
     }
 }
