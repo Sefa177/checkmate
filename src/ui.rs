@@ -51,6 +51,13 @@ impl UiLang {
         }
     }
 
+    fn coach_lang(self) -> coach_llm::Lang {
+        match self {
+            Self::English => coach_llm::Lang::En,
+            Self::Turkish => coach_llm::Lang::Tr,
+        }
+    }
+
     fn text<'a>(self, english: &'a str) -> &'a str {
         if self == Self::English {
             return english;
@@ -157,6 +164,7 @@ fn localized_message(lang: UiLang, message: &str) -> String {
     lang.text(message).to_owned()
 }
 
+#[allow(dead_code)]
 fn localized_coach(lang: UiLang, commentary: &str) -> String {
     if lang == UiLang::English {
         return commentary.to_owned();
@@ -262,6 +270,8 @@ fn localized_coach(lang: UiLang, commentary: &str) -> String {
             "bir hatadır; karar vermeden önce rakibin zorlayıcı şahlarını, alışlarını ve tehditlerini kontrol edin",
         "is a blunder; the opponent has a decisive forcing reply, so check every check, capture, and threat" =>
             "büyük hatadır; rakibin belirleyici bir zorlayıcı yanıtı vardır, bu yüzden her şahı, alışı ve tehdidi kontrol edin",
+        "keeps the position playable; calculate forcing replies before committing" =>
+            "konumu oynanabilir tutar; karar vermeden önce zorlayıcı yanıtları hesaplayın",
         _ => return commentary.to_owned(),
     };
     format!("{san} {translated}.")
@@ -1717,8 +1727,8 @@ impl CheckmateApp {
                         loss,
                     };
                     let intensity = coach_llm::reaction_intensity(&context);
-                    let coach_text = coach_llm::commentary_for_context(&context);
-                    let coach_text = localized_coach(self.lang, &coach_text);
+                    let coach_text =
+                        coach_llm::commentary_for_context_lang(&context, self.lang.coach_lang());
                     let best_move = self.move_best_san(played);
                     coach_bubble(
                         ui,
@@ -2983,6 +2993,40 @@ mod tests {
         assert!(hidden_tr.contains("mat ağına"));
         assert!(flip_tr.starts_with("Qd5 oyunu tersine çeviren büyük hatadır;"));
         assert!(flip_tr.contains("değerlendirme çubuğunu rakibe devreder"));
+    }
+
+    #[test]
+    fn turkish_coach_commentary_and_best_move_line_update_immediately_on_toggle() {
+        let ctx = CoachContext {
+            class: CLASS_BEST,
+            san: "Nf3",
+            before_cp: 60,
+            after_cp: 65,
+            second_best_cp: Some(50),
+            sacrifice_cp: 0,
+            pawn_move: false,
+            win_loss: 0.0,
+            side: Color::White,
+            is_mate: false,
+            mate: false,
+            fork: false,
+            pin: false,
+            center: false,
+            loss: false,
+        };
+        let tr = coach_llm::commentary_for_context_lang(&ctx, UiLang::Turkish.coach_lang());
+        let en = coach_llm::commentary_for_context_lang(&ctx, UiLang::English.coach_lang());
+        assert!(tr.starts_with("Nf3 en iyi hamledir; çünkü"), "{tr}");
+        assert!(tr.contains("taşlarınızı") || tr.contains("üstünlüğü") || tr.contains("konumu"));
+        assert!(!tr.contains("is the best move"));
+        assert!(en.starts_with("Nf3 is the best move because it"), "{en}");
+        assert_ne!(tr, en);
+        assert_eq!(UiLang::Turkish.coach_lang(), coach_llm::Lang::Tr);
+        assert_eq!(UiLang::English.coach_lang(), coach_llm::Lang::En);
+
+        let best_move_line = format!("{}: {}", UiLang::Turkish.text("Best move"), "Nf3");
+        assert_eq!(best_move_line, "En iyi hamle: Nf3");
+        assert!(!best_move_line.contains("Best move"));
     }
 
     #[test]

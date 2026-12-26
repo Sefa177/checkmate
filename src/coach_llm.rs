@@ -816,6 +816,14 @@ pub fn coach_token(prompt: &str, allowed: &[u8]) -> u8 {
     token
 }
 
+/// Language used for Coach commentary.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Lang {
+    #[default]
+    En,
+    Tr,
+}
+
 /// Strength of the Coach's reaction, derived from tactical secrecy and the eval-bar swing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReactionIntensity {
@@ -1121,6 +1129,123 @@ fn contextual_advice(class: usize, token: u8) -> String {
     }
 }
 
+const DRAMATIC_BRILLIANT_ADVICE_TR: &str = "gizli bir şaheserdir; ilk bakışta büyük hata gibi görünür ama tek kazanan hamledir ve rakibi çaresiz bir mat ağına sürükler";
+const CLEAN_BRILLIANT_ADVICE_TR: &str =
+    "keskin bir taktik fedadır; sunulan materyali zorlayıcı ve sert bir saldırıya dönüştürür";
+const GAME_FLIP_BLUNDER_ADVICE_TR: &str = "oyunu tersine çeviren büyük hatadır; kazanan veya eşit konumu tek hamlede altüst edip tüm değerlendirme çubuğunu rakibe devreder";
+const SLIP_BLUNDER_ADVICE_TR: &str = "zaten zor bir konumdaki büyük hatadır; yeniden düzenlenin, şahı koruyun ve zorlayıcı savunma kaynakları arayın";
+
+fn contextual_advice_tr(class: usize, token: u8) -> String {
+    if class == CLASS_BOOK {
+        return match token {
+            b'c' => "merkezde yer edinir ve taş gelişimine hatlar açar".to_owned(),
+            b'e' => {
+                "taşları etkin karelere yönlendirir ve sağlam bir açılış düzeni hazırlar".to_owned()
+            }
+            _ => "açılış ilkelerine uygun doğal bir gelişim sağlar".to_owned(),
+        };
+    }
+    let positive_class = matches!(
+        class,
+        CLASS_BRILLIANT | CLASS_GREAT | CLASS_BEST | CLASS_EXCELLENT | CLASS_GOOD | CLASS_BOOK
+    );
+    let reason = match token {
+        b'm' => Some("atağı zorlayıcı tutar ve mat tehdidi oluşturur"),
+        b's' => Some("fedayı kalıcı bir inisiyatife dönüştürür"),
+        b'f' => Some("birden fazla hedefe çatal atar"),
+        b'p' => Some("açmazı güçlendirir ve savunucuyu kısıtlar"),
+        b'c' => Some("merkez kontrolünü güçlendirir ve taşlarınızı etkinleştirir"),
+        b'o' => Some("baskı altında üstünlüğü koruyan tek hamledir"),
+        b'i' => Some("en güçlü devam yoluyla inisiyatifi ele geçirir"),
+        b'e' => Some("taş etkinliğini artırırken üstünlüğü korur"),
+        b'b' => Some("açılış ilkelerine uygun doğal bir gelişim sağlar"),
+        _ => None,
+    };
+    if positive_class {
+        let prefix = match class {
+            CLASS_BRILLIANT => "harika bir hamledir; çünkü",
+            CLASS_GREAT => "çok güçlü bir hamledir; çünkü",
+            CLASS_BEST => "en iyi hamledir; çünkü",
+            CLASS_EXCELLENT => "çok iyi bir tercihtir; çünkü",
+            CLASS_GOOD => "sağlam bir hamledir; çünkü",
+            CLASS_BOOK => "açılış teorisine uygundur; çünkü",
+            _ => "güçlü bir hamledir; çünkü",
+        };
+        if let Some(reason) = reason {
+            return format!("{prefix} {reason}");
+        }
+        let fallback = match class {
+            CLASS_BRILLIANT => "fedayı zorlayıcı bir saldırıya dönüştürür",
+            CLASS_GREAT => "inisiyatifi korur ve rakibi baskı altında tutar",
+            CLASS_BEST => "en güçlü devam yolunu bulur ve konumu kontrol altında tutar",
+            CLASS_EXCELLENT => "taş etkinliğini artırırken üstünlüğü korur",
+            CLASS_GOOD => "taş koordinasyonunu geliştirir ve konumu sağlam tutar",
+            CLASS_BOOK => "açılış ilkelerine uygun doğal bir gelişim sağlar",
+            _ => "konumu oynanabilir tutar",
+        };
+        return format!("{prefix} {fallback}");
+    }
+    match class {
+        CLASS_TRICKY => {
+            "taktik bir tuzak kurar; karar vermeden önce zorlayıcı yanıtları hesaplayın".to_owned()
+        }
+        CLASS_INACCURACY => {
+            "tam isabetli değildir; daha zorlayıcı bir devam yolu rakibin karşı oyununu sınırlardı"
+                .to_owned()
+        }
+        CLASS_MISS => {
+            "daha güçlü bir fırsatı kaçırır; zorlayıcı şahları, alışları ve tehditleri karşılaştırın"
+                .to_owned()
+        }
+        CLASS_MISTAKE => {
+            "bir hatadır; karar vermeden önce rakibin zorlayıcı şahlarını, alışlarını ve tehditlerini kontrol edin"
+                .to_owned()
+        }
+        CLASS_BLUNDER => {
+            "büyük hatadır; rakibin belirleyici bir zorlayıcı yanıtı vardır, bu yüzden her şahı, alışı ve tehdidi kontrol edin"
+                .to_owned()
+        }
+        _ if token == b'l' => {
+            "materyali savunmasız bırakır; rakibin zorlayıcı bir yanıtla bir taş kazanıp kazanamayacağını kontrol edin"
+                .to_owned()
+        }
+        _ => {
+            "konumu oynanabilir tutar; karar vermeden önce zorlayıcı yanıtları hesaplayın"
+                .to_owned()
+        }
+    }
+}
+
+/// Context-aware hybrid-llm commentary in the requested language.
+pub fn commentary_for_context_lang(ctx: &CoachContext<'_>, lang: Lang) -> String {
+    if lang == Lang::En {
+        return commentary_for_context(ctx);
+    }
+    let prompt = prompt_enriched(ctx);
+    let expected = target_enriched(ctx);
+    let allowed = allowed_targets(ctx.class);
+    let token = coach_token(&prompt, allowed);
+    let token = if !allowed.contains(&token) {
+        expected
+    } else {
+        token
+    };
+    let advice = match reaction_intensity(ctx) {
+        ReactionIntensity::DramaticBrilliant => DRAMATIC_BRILLIANT_ADVICE_TR.to_owned(),
+        ReactionIntensity::CleanBrilliant => CLEAN_BRILLIANT_ADVICE_TR.to_owned(),
+        ReactionIntensity::GameFlipBlunder => GAME_FLIP_BLUNDER_ADVICE_TR.to_owned(),
+        ReactionIntensity::SlipBlunder => SLIP_BLUNDER_ADVICE_TR.to_owned(),
+        ReactionIntensity::Balanced => contextual_advice_tr(ctx.class, token),
+    };
+    let text = format!("{} {advice}.", ctx.san);
+    // Safety lock: mating language is only permitted with a real mate score.
+    const MATE_ONLY_PHRASES_TR: [&str; 2] = ["mat tehdidi", "atağı zorlayıcı tutar"];
+    if ctx.has_mate_score() || !MATE_ONLY_PHRASES_TR.iter().any(|p| text.contains(p)) {
+        return text;
+    }
+    format!("{} {}.", ctx.san, contextual_advice_tr(ctx.class, b'g'))
+}
+
 /// Context-aware hybrid-llm commentary: the transformer chooses the tactical explanation
 /// token from its enriched prompt, while reaction intensity guarantees that dramatic
 /// brilliancies, eval-bar flips, and constructive slips keep their distinct tones.
@@ -1218,6 +1343,80 @@ pub fn commentary(
                 .to_owned()
         }
         _ => format!("keeps the position playable; {reason}"),
+    };
+    format!("{san} {advice}.")
+}
+
+/// Legacy flag-based commentary in the requested language.
+pub fn commentary_lang(
+    lang: Lang,
+    class: usize,
+    san: &str,
+    sacrifice: bool,
+    mate: bool,
+    fork: bool,
+    pin: bool,
+    center: bool,
+    loss: bool,
+) -> String {
+    if lang == Lang::En {
+        return commentary(class, san, sacrifice, mate, fork, pin, center, loss);
+    }
+    let positive_class = matches!(
+        class,
+        CLASS_BRILLIANT | CLASS_GREAT | CLASS_BEST | CLASS_EXCELLENT | CLASS_GOOD | CLASS_BOOK
+    );
+    let mate = mate && class != CLASS_BOOK;
+    let prompt = prompt(class, sacrifice, mate, fork, pin, center, loss);
+    let target = target_token(sacrifice, mate, fork, pin, center, loss && !positive_class);
+    let token = coach_token(&prompt, &[target, b'g']);
+    let reason = match token {
+        b'm' => "atağı zorlayıcı tutar ve mat tehdidi oluşturur",
+        b's' => "fedayı kalıcı bir inisiyatife dönüştürür",
+        b'f' => "birden fazla hedefe çatal atar",
+        b'p' => "açmazı güçlendirir ve savunucuyu kısıtlar",
+        b'c' => "merkez kontrolünü güçlendirir ve taşlarınızı etkinleştirir",
+        _ => match class {
+            CLASS_BRILLIANT => "fedayı zorlayıcı bir saldırıya dönüştürür",
+            CLASS_GREAT => "inisiyatifi korur ve rakibi baskı altında tutar",
+            CLASS_BEST => "en güçlü devam yolunu bulur ve konumu kontrol altında tutar",
+            CLASS_EXCELLENT => "taş etkinliğini artırırken üstünlüğü korur",
+            CLASS_GOOD => "taş koordinasyonunu geliştirir ve konumu sağlam tutar",
+            CLASS_BOOK => "açılış ilkelerine uygun doğal bir gelişim sağlar",
+            _ => "konumu oynanabilir tutar",
+        },
+    };
+    let advice = match class {
+        CLASS_BRILLIANT => format!("harika bir hamledir; çünkü {reason}"),
+        CLASS_GREAT => format!("çok güçlü bir hamledir; çünkü {reason}"),
+        CLASS_BEST => format!("en iyi hamledir; çünkü {reason}"),
+        CLASS_EXCELLENT => format!("çok iyi bir tercihtir; çünkü {reason}"),
+        CLASS_GOOD => format!("sağlam bir hamledir; çünkü {reason}"),
+        CLASS_BOOK => format!("açılış teorisine uygundur; çünkü {reason}"),
+        CLASS_TRICKY => {
+            "taktik bir tuzak kurar; karar vermeden önce zorlayıcı yanıtları hesaplayın".to_owned()
+        }
+        CLASS_INACCURACY => {
+            "tam isabetli değildir; daha zorlayıcı bir devam yolu rakibin karşı oyununu sınırlardı"
+                .to_owned()
+        }
+        CLASS_MISS => {
+            "daha güçlü bir fırsatı kaçırır; zorlayıcı şahları, alışları ve tehditleri karşılaştırın"
+                .to_owned()
+        }
+        CLASS_MISTAKE => {
+            "bir hatadır; karar vermeden önce rakibin zorlayıcı şahlarını, alışlarını ve tehditlerini kontrol edin"
+                .to_owned()
+        }
+        CLASS_BLUNDER => {
+            "büyük hatadır; rakibin belirleyici bir zorlayıcı yanıtı vardır, bu yüzden her şahı, alışı ve tehdidi kontrol edin"
+                .to_owned()
+        }
+        _ if token == b'l' => {
+            "materyali savunmasız bırakır; rakibin zorlayıcı bir yanıtla bir taş kazanıp kazanamayacağını kontrol edin"
+                .to_owned()
+        }
+        _ => format!("konumu oynanabilir tutar; {reason}"),
     };
     format!("{san} {advice}.")
 }
@@ -1489,5 +1688,123 @@ mod tests {
         mate_cp.mate = true;
         assert!(mate_cp.has_mate_score());
         assert_eq!(target_enriched(&mate_cp), b'm');
+    }
+
+    #[test]
+    fn turkish_commentary_covers_all_classes_without_english_template_leaks() {
+        const CLASSES: [usize; 11] = [
+            CLASS_BRILLIANT,
+            CLASS_GREAT,
+            CLASS_BEST,
+            CLASS_EXCELLENT,
+            CLASS_GOOD,
+            CLASS_BOOK,
+            CLASS_TRICKY,
+            CLASS_INACCURACY,
+            CLASS_MISS,
+            CLASS_MISTAKE,
+            CLASS_BLUNDER,
+        ];
+        const ENGLISH_LEAKS: [&str; 12] = [
+            " is ",
+            " because ",
+            " the ",
+            "best move",
+            "great move",
+            "brilliant",
+            "blunder",
+            "mistake",
+            "opening theory",
+            "mating threat",
+            "keeps the attack forcing",
+            "eval bar",
+        ];
+
+        for class in CLASSES {
+            let ctx = context(class, "Nf3", 40, 35, Some(20), 0, false);
+            let tr = commentary_for_context_lang(&ctx, Lang::Tr);
+            let en = commentary_for_context_lang(&ctx, Lang::En);
+            assert!(tr.starts_with("Nf3 "), "class {class}: {tr}");
+            assert_ne!(tr, en, "class {class} must not reuse English text");
+            let lower = tr.to_lowercase();
+            for leak in ENGLISH_LEAKS {
+                assert!(!lower.contains(leak), "class {class} leaked '{leak}': {tr}");
+            }
+            for &token in ALL_TARGETS {
+                let advice = contextual_advice_tr(class, token);
+                assert!(!advice.is_empty(), "class {class} token {token}");
+                let lower = advice.to_lowercase();
+                for leak in ENGLISH_LEAKS {
+                    assert!(
+                        !lower.contains(leak),
+                        "class {class} token {token} leaked '{leak}': {advice}"
+                    );
+                }
+            }
+        }
+
+        let mut no_mate = context(CLASS_BEST, "Qh5", 120, 180, Some(110), 0, false);
+        no_mate.mate = true;
+        assert!(!no_mate.has_mate_score());
+        assert!(!commentary_for_context_lang(&no_mate, Lang::Tr).contains("mat tehdidi"));
+        assert!(contextual_advice_tr(CLASS_BEST, b'm').contains("mat tehdidi"));
+        assert!(commentary_lang(
+            Lang::Tr,
+            CLASS_BEST,
+            "Nf3",
+            false,
+            false,
+            false,
+            true,
+            false,
+            false
+        )
+        .contains("en iyi hamledir"));
+    }
+
+    #[test]
+    fn turkish_reaction_intensities_return_native_turkish() {
+        let hidden = context(CLASS_BRILLIANT, "h6", 520, 520, Some(-250), 500, true);
+        assert_eq!(
+            reaction_intensity(&hidden),
+            ReactionIntensity::DramaticBrilliant
+        );
+        let hidden_tr = commentary_for_context_lang(&hidden, Lang::Tr);
+        assert!(hidden_tr.starts_with("h6 gizli bir şaheserdir;"));
+        assert!(hidden_tr.contains("ilk bakışta büyük hata"));
+        assert!(hidden_tr.contains("mat ağına"));
+        assert!(!hidden_tr.contains("eval bar"));
+
+        let clean = context(CLASS_BRILLIANT, "Bxf7", 120, 120, Some(90), 300, false);
+        assert_eq!(
+            reaction_intensity(&clean),
+            ReactionIntensity::CleanBrilliant
+        );
+        let clean_tr = commentary_for_context_lang(&clean, Lang::Tr);
+        assert!(clean_tr.contains("keskin bir taktik fedadır"));
+        assert!(!clean_tr.contains("tactical sacrifice"));
+
+        let flip = context(CLASS_BLUNDER, "Qd5", 130, -230, Some(120), 0, false);
+        assert_eq!(
+            reaction_intensity(&flip),
+            ReactionIntensity::GameFlipBlunder
+        );
+        let flip_tr = commentary_for_context_lang(&flip, Lang::Tr);
+        assert!(flip_tr.starts_with("Qd5 oyunu tersine çeviren büyük hatadır;"));
+        assert!(flip_tr.contains("değerlendirme çubuğunu rakibe devreder"));
+        assert!(!flip_tr.contains("game-flipping"));
+
+        let slip = context(CLASS_BLUNDER, "a6", -120, -360, Some(-100), 0, true);
+        assert_eq!(reaction_intensity(&slip), ReactionIntensity::SlipBlunder);
+        let slip_tr = commentary_for_context_lang(&slip, Lang::Tr);
+        assert!(slip_tr.contains("zaten zor bir konumdaki büyük hatadır"));
+        assert!(slip_tr.contains("yeniden düzenlenin"));
+        assert!(!slip_tr.contains("regroup"));
+
+        let balanced = context(CLASS_BEST, "Nf3", 60, 65, Some(50), 0, false);
+        assert_eq!(reaction_intensity(&balanced), ReactionIntensity::Balanced);
+        let balanced_tr = commentary_for_context_lang(&balanced, Lang::Tr);
+        assert!(balanced_tr.starts_with("Nf3 en iyi hamledir; çünkü"));
+        assert!(!balanced_tr.contains("is the best move"));
     }
 }
