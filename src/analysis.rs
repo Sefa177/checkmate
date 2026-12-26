@@ -336,8 +336,9 @@ fn mate_distance(cp: i32, side: Color) -> Option<i32> {
 }
 
 /// In crushing or forced-mate positions the win% curve saturates, so non-best moves can show
-/// near-zero `win_loss` and pile up as `★ Best`. Demote meaningful centipawn concessions or
-/// delayed mates to `Excellent` (or `Good` for larger deviations).
+/// near-zero `win_loss` and pile up as `★ Best`. Demote any non-best move that spends a tempo
+/// without shortening a forced mate or concedes at least 15cp to `Excellent` (or `Good` for
+/// larger deviations), matching Chess.com's Best vs Excellent distribution.
 fn downgrade_crushing_best(
     class: usize,
     side: Color,
@@ -347,23 +348,25 @@ fn downgrade_crushing_best(
     if class != CLASS_BEST || score.best_uci == Some(played_uci) {
         return class;
     }
-    if score.before_cp.abs() < 600 {
+    let mate_before = mate_distance(score.before_cp, side);
+    if score.before_cp.abs() < 600 && mate_before.is_none() {
         return class;
     }
     let sign = if side == Color::White { 1 } else { -1 };
     let cp_loss = (i64::from(score.before_cp) - i64::from(score.after_cp)) * sign;
-    let mate_before = mate_distance(score.before_cp, side);
     let mate_after = mate_distance(score.after_cp, side);
-    let extends_mate = match (mate_before, mate_after) {
-        (Some(before), Some(after)) => after > before + 1,
+    // In a forced mate, the fastest move reduces mate distance by one ply; any other move
+    // that fails to shorten it (including an equal distance) wasted a tempo.
+    let wasted_mate_tempo = match (mate_before, mate_after) {
+        (Some(before), Some(after)) => after >= before,
         (Some(_), None) => true,
         _ => false,
     };
-    if cp_loss < 35 && !extends_mate {
+    if !wasted_mate_tempo && cp_loss < 15 {
         return class;
     }
-    let large_deviation = cp_loss >= 120
-        || matches!((mate_before, mate_after), (Some(before), Some(after)) if after > before + 3);
+    let large_deviation = cp_loss >= 110
+        || matches!((mate_before, mate_after), (Some(before), Some(after)) if after > before + 2);
     if large_deviation {
         CLASS_GOOD
     } else {
@@ -1301,22 +1304,58 @@ mod tests {
             )
         };
 
-        // White has mate in 3 plies; e4 delays it to mate in 6 while win% stays saturated.
-        let delayed_mate = classify(9997, 9994, Some("d1h5"));
+        // White has mate in 3 plies; e4 delays it to mate in 5 while win% stays saturated.
+        let delayed_mate = classify(9997, 9995, Some("d1h5"));
         assert_eq!(delayed_mate.loss.win_loss, 0.0);
         assert_eq!(delayed_mate.class, CLASS_EXCELLENT);
+        // A 3-ply delay is a larger deviation and steps down to Good.
+        assert_eq!(classify(9997, 9994, Some("d1h5")).class, CLASS_GOOD);
 
         // The engine's own best move is never downgraded.
         assert_eq!(classify(9997, 9997, Some(&played_uci)).class, CLASS_BEST);
 
-        // Crushing non-mate advantage: small concessions stay Best, larger ones step down
+        // Crushing non-mate advantage: sub-15cp concessions stay Best, 15cp+ step down
         // even when the win% curve is saturated and win_loss is near zero.
-        assert_eq!(classify(750, 730, Some("d2d4")).class, CLASS_BEST);
+        assert_eq!(classify(750, 740, Some("d2d4")).class, CLASS_BEST);
         assert_eq!(classify(1500, 1455, Some("d2d4")).loss.win_loss, 0.0);
         assert_eq!(classify(1500, 1455, Some("d2d4")).class, CLASS_EXCELLENT);
         assert_eq!(classify(1500, 1300, Some("d2d4")).class, CLASS_GOOD);
         // Below the 600cp crushing threshold a small concession can remain Best.
         assert_eq!(classify(550, 525, Some("d2d4")).class, CLASS_BEST);
+    }
+
+    #[test]
+    fn mate_net_extra_move_without_shortening_mate_scores_excellent() {
+        let position: Chess = Fen::from_ascii(b"6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let classify = |san: &[u8]| {
+            let movement = San::from_ascii(san).unwrap().to_move(&position).unwrap();
+            let next = position.clone().play(&movement).unwrap();
+            classify_move(
+                &position,
+                &movement,
+                &next,
+                None,
+                MoveScore {
+                    before_cp: 9993, // White mates in 7 plies (Rd8# is the fastest move).
+                    after_cp: 9993,  // Still mate in 7 plies: the extra move shortened nothing.
+                    second_best_cp: Some(9993),
+                    opponent_second_best_cp: None,
+                    best_uci: Some("d1d8"),
+                    previous_class: Some(CLASS_BEST),
+                },
+            )
+        };
+
+        let rook_lift = classify(b"Rd3");
+        assert_eq!(rook_lift.loss.win_loss, 0.0);
+        assert_eq!(rook_lift.class, CLASS_EXCELLENT);
+
+        let pawn_push = classify(b"h4");
+        assert_eq!(pawn_push.loss.win_loss, 0.0);
+        assert_eq!(pawn_push.class, CLASS_EXCELLENT);
     }
 
     #[test]
