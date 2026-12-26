@@ -7,7 +7,7 @@ use crate::{
     board::{parse_fen, to_fen, Game},
     coach_llm::{self, CoachContext, ReactionIntensity},
     engine::{EngineAnalysis, EngineEvent, EngineWorker, SearchSpeed},
-    pgn,
+    pgn::{self, PgnClock, PgnInfo},
 };
 use eframe::egui::{
     self, Align2, Color32, Context, FontId, Key, Pos2, Rect, RichText, Sense, Stroke,
@@ -26,6 +26,8 @@ use std::{
 
 const SQUARE_LIGHT: Color32 = Color32::from_rgb(238, 238, 210);
 const SQUARE_DARK: Color32 = Color32::from_rgb(118, 150, 86);
+const PLAYER_BAR_HEIGHT: f32 = 34.0;
+const PLAYER_BAR_GAP: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum UiLang {
@@ -729,6 +731,7 @@ pub struct CheckmateApp {
     thinking: bool,
     board_drag: bool,
     flip_board: bool,
+    pgn_info: PgnInfo,
     error: String,
     message: String,
     fen_dialog: bool,
@@ -783,6 +786,7 @@ impl CheckmateApp {
             thinking: false,
             board_drag: false,
             flip_board: false,
+            pgn_info: PgnInfo::default(),
             error: String::new(),
             message: String::new(),
             fen_dialog: false,
@@ -857,6 +861,7 @@ impl CheckmateApp {
         self.mode = mode;
         self.flip_board = mode == Mode::Play && self.human_color == Color::Black;
         self.game = Game::default();
+        self.pgn_info = PgnInfo::default();
         self.selected = None;
         self.board_drag = false;
         self.promotion = None;
@@ -879,6 +884,7 @@ impl CheckmateApp {
             self.flip_board = self.human_color == Color::Black;
         }
         self.game = Game::default();
+        self.pgn_info = PgnInfo::default();
         self.selected = None;
         self.board_drag = false;
         self.promotion = None;
@@ -973,6 +979,7 @@ impl CheckmateApp {
             Ok(position) => {
                 self.invalidate_work();
                 self.game = Game::new(position);
+                self.pgn_info = PgnInfo::default();
                 self.selected = None;
                 self.promotion = None;
                 self.analysis_results.clear();
@@ -995,11 +1002,12 @@ impl CheckmateApp {
     }
 
     fn load_immortal_game(&mut self) {
-        match pgn::parse(include_str!("../data/immortal.pgn")) {
-            Ok(game) => {
+        match pgn::parse_game(include_str!("../data/immortal.pgn")) {
+            Ok(parsed) => {
                 self.invalidate_work();
                 self.mode = Mode::Analysis;
-                self.game = game;
+                self.game = parsed.game;
+                self.pgn_info = parsed.info;
                 self.selected = None;
                 self.promotion = None;
                 self.analysis_ply = 0;
@@ -1026,11 +1034,12 @@ impl CheckmateApp {
     }
 
     fn load_pgn_contents(&mut self, contents: &str) {
-        match pgn::parse(contents) {
-            Ok(game) => {
+        match pgn::parse_game(contents) {
+            Ok(parsed) => {
                 self.invalidate_work();
                 self.mode = Mode::Analysis;
-                self.game = game;
+                self.game = parsed.game;
+                self.pgn_info = parsed.info;
                 self.selected = None;
                 self.promotion = None;
                 self.analysis_ply = 0;
@@ -1079,11 +1088,12 @@ impl CheckmateApp {
     }
 
     fn open_pgn_path(&mut self, path: PathBuf) {
-        match pgn::read_file(&path).and_then(|contents| pgn::parse(&contents)) {
-            Ok(game) => {
+        match pgn::read_file(&path).and_then(|contents| pgn::parse_game(&contents)) {
+            Ok(parsed) => {
                 self.invalidate_work();
                 self.mode = Mode::Analysis;
-                self.game = game;
+                self.game = parsed.game;
+                self.pgn_info = parsed.info;
                 self.selected = None;
                 self.promotion = None;
                 self.analysis_ply = 0;
@@ -1869,19 +1879,65 @@ impl CheckmateApp {
         }
     }
 
+    fn displayed_ply(&self) -> usize {
+        if self.mode == Mode::Analysis {
+            self.analysis_ply.min(self.game.sans.len())
+        } else {
+            self.game.sans.len()
+        }
+    }
+
+    fn player_label(&self, color: Color) -> String {
+        player_label_for(&self.pgn_info, self.lang, color)
+    }
+
+    fn player_clock(&self, color: Color) -> Option<&PgnClock> {
+        self.pgn_info
+            .clock_at(&self.game, self.displayed_ply(), color)
+    }
+
+    fn top_player_color(&self) -> Color {
+        player_bar_order(self.flip_board).0
+    }
+
+    /// Side whose clock is highlighted for the displayed ply: last mover, or side to move at start.
+    fn highlighted_player_color(&self) -> Color {
+        let ply = self.displayed_ply();
+        if ply == 0 {
+            self.game.positions[0].turn()
+        } else {
+            !self.game.positions[ply].turn()
+        }
+    }
+
     fn draw_board(&mut self, ui: &mut Ui, ctx: &Context) {
         let available = ui.available_size();
         let bar_width = 18.0;
         let gap = 12.0;
-        let square = ((available.x - bar_width - gap - 16.0).min(available.y - 28.0) / 8.0)
+        let player_bar_height = PLAYER_BAR_HEIGHT;
+        let bar_reserve = 2.0 * (player_bar_height + PLAYER_BAR_GAP);
+        let square = ((available.x - bar_width - gap - 16.0).min(available.y - 28.0 - bar_reserve)
+            / 8.0)
             .floor()
             .max(16.0);
         let size = square * 8.0;
+        let board_area_width = bar_width + gap + size;
+        let show_clocks = self.pgn_info.has_clocks();
+        let highlighted = self.highlighted_player_color();
+        let top_color = self.top_player_color();
         ui.label(self.position_status());
-        let (outer, response) = ui.allocate_exact_size(
-            Vec2::new(bar_width + gap + size, size),
-            Sense::click_and_drag(),
+        draw_player_bar(
+            ui,
+            top_color,
+            &self.player_label(top_color),
+            self.player_clock(top_color),
+            highlighted == top_color,
+            show_clocks,
+            board_area_width,
         );
+        ui.add_space(PLAYER_BAR_GAP);
+        let (outer, response) =
+            ui.allocate_exact_size(Vec2::new(board_area_width, size), Sense::click_and_drag());
         let bar_rect = Rect::from_min_size(outer.min, Vec2::new(bar_width, size));
         let board_rect = Rect::from_min_size(
             Pos2::new(outer.min.x + bar_width + gap, outer.min.y),
@@ -2125,6 +2181,17 @@ impl CheckmateApp {
                 }
             }
         }
+        ui.add_space(PLAYER_BAR_GAP);
+        let bottom_color = !top_color;
+        draw_player_bar(
+            ui,
+            bottom_color,
+            &self.player_label(bottom_color),
+            self.player_clock(bottom_color),
+            highlighted == bottom_color,
+            show_clocks,
+            board_area_width,
+        );
     }
 
     fn draw_eval_bar(
@@ -2349,6 +2416,110 @@ impl eframe::App for CheckmateApp {
         self.draw_promotion(ctx);
         self.draw_fen_dialog(ctx);
         self.draw_pgn_dialog(ctx);
+    }
+}
+
+/// Top and bottom player colors for the current board orientation.
+fn player_bar_order(flip_board: bool) -> (Color, Color) {
+    if flip_board {
+        (Color::White, Color::Black)
+    } else {
+        (Color::Black, Color::White)
+    }
+}
+
+fn player_label_for(info: &PgnInfo, lang: UiLang, color: Color) -> String {
+    let (name, elo) = if color == Color::White {
+        (info.white.as_deref(), info.white_elo)
+    } else {
+        (info.black.as_deref(), info.black_elo)
+    };
+    let name = name.unwrap_or_else(|| {
+        lang.text(if color == Color::White {
+            "White"
+        } else {
+            "Black"
+        })
+    });
+    match elo {
+        Some(elo) => format!("{name} ({elo})"),
+        None => name.to_owned(),
+    }
+}
+
+/// Compact player strip above or below the board with an optional digital clock box.
+fn draw_player_bar(
+    ui: &mut Ui,
+    color: Color,
+    label: &str,
+    clock: Option<&PgnClock>,
+    active: bool,
+    show_clock: bool,
+    width: f32,
+) {
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(width.max(160.0), PLAYER_BAR_HEIGHT),
+        Sense::hover(),
+    );
+    let painter = ui.painter();
+    let background = if active {
+        Color32::from_rgb(46, 56, 70)
+    } else {
+        Color32::from_rgb(30, 36, 46)
+    };
+    let border = if active {
+        Color32::from_rgb(96, 168, 214)
+    } else {
+        Color32::from_rgb(62, 72, 86)
+    };
+    painter.rect_filled(rect, 6.0, background);
+    painter.rect_stroke(rect, 6.0, Stroke::new(1.0, border));
+
+    let dot_center = Pos2::new(rect.min.x + 17.0, rect.center().y);
+    let dot_fill = if color == Color::White {
+        Color32::from_rgb(242, 242, 232)
+    } else {
+        Color32::from_rgb(42, 46, 54)
+    };
+    painter.circle_filled(dot_center, 7.0, dot_fill);
+    painter.circle_stroke(
+        dot_center,
+        7.0,
+        Stroke::new(1.0, Color32::from_rgb(150, 160, 175)),
+    );
+
+    painter.text(
+        Pos2::new(rect.min.x + 32.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(14.0),
+        Color32::from_rgb(232, 236, 242),
+    );
+    if show_clock {
+        let clock_box = Rect::from_min_size(
+            Pos2::new(rect.max.x - 80.0, rect.center().y - 12.0),
+            Vec2::new(72.0, 24.0),
+        );
+        let box_fill = if active {
+            Color32::from_rgb(235, 240, 246)
+        } else {
+            Color32::from_rgb(48, 56, 68)
+        };
+        let box_text = if active {
+            Color32::from_rgb(22, 28, 38)
+        } else {
+            Color32::from_rgb(206, 216, 228)
+        };
+        painter.rect_filled(clock_box, 4.0, box_fill);
+        if let Some(clock) = clock {
+            painter.text(
+                clock_box.center(),
+                Align2::CENTER_CENTER,
+                &clock.label,
+                FontId::monospace(15.0),
+                box_text,
+            );
+        }
     }
 }
 
@@ -2853,6 +3024,55 @@ mod tests {
                 "TR Book emitted '{forbidden}': {tr}"
             );
         }
+    }
+
+    #[test]
+    fn player_bars_show_elos_clocks_and_swap_on_flip() {
+        let pgn = "[White \"Hikaru\"]\n[Black \"Magnus\"]\n[WhiteElo \"2847\"]\n[BlackElo \"2882\"]\n[TimeControl \"600+5\"]\n\n\
+1. e4 {[%clk 0:09:21.4]} e5 {[%clk 0:09:18]} *";
+        let parsed = pgn::parse_game(pgn).unwrap();
+        assert_eq!(player_bar_order(false), (Color::Black, Color::White));
+        assert_eq!(player_bar_order(true), (Color::White, Color::Black));
+        assert_eq!(
+            player_label_for(&parsed.info, UiLang::English, Color::Black),
+            "Magnus (2882)"
+        );
+        assert_eq!(
+            player_label_for(&parsed.info, UiLang::Turkish, Color::White),
+            "Hikaru (2847)"
+        );
+        assert_eq!(
+            player_label_for(&PgnInfo::default(), UiLang::Turkish, Color::White),
+            "Beyaz"
+        );
+        assert_eq!(
+            player_label_for(&PgnInfo::default(), UiLang::English, Color::Black),
+            "Black"
+        );
+        assert!(parsed.info.has_clocks());
+        assert_eq!(
+            parsed.info.clock_at(&parsed.game, 1, Color::White),
+            Some(&pgn::clock_from_seconds(561))
+        );
+        assert_eq!(
+            parsed
+                .info
+                .clock_at(&parsed.game, 1, Color::Black)
+                .unwrap()
+                .label,
+            "10:00"
+        );
+        assert_eq!(
+            parsed
+                .info
+                .clock_at(&parsed.game, 2, Color::Black)
+                .unwrap()
+                .label,
+            "09:18"
+        );
+
+        let plain = pgn::parse_game("[White \"Alice\"]\n[Black \"Bob\"]\n\n1. e4 e5 *").unwrap();
+        assert!(!plain.info.has_clocks());
     }
 
     #[test]
