@@ -5,7 +5,7 @@ use crate::{
         CLASS_MISS, CLASS_MISTAKE, CLASS_TRICKY,
     },
     board::{parse_fen, to_fen, Game},
-    coach_llm,
+    coach_llm::{self, CoachContext, ReactionIntensity},
     engine::{EngineAnalysis, EngineEvent, EngineWorker, SearchSpeed},
     pgn,
 };
@@ -193,6 +193,12 @@ fn localized_coach(lang: UiLang, commentary: &str) -> String {
             "keeps the initiative and puts the opponent under pressure" => {
                 "inisiyatifi korur ve rakibi baskı altında tutar"
             }
+            "keeps the advantage as the only move under pressure" => {
+                "baskı altında üstünlüğü koruyan tek hamledir"
+            }
+            "seizes the initiative with the strongest available continuation" => {
+                "en güçlü devam yoluyla inisiyatifi ele geçirir"
+            }
             "finds the strongest continuation and keeps the position under control" => {
                 "en güçlü devam yolunu bulur ve konumu kontrol altında tutar"
             }
@@ -210,12 +216,32 @@ fn localized_coach(lang: UiLang, commentary: &str) -> String {
         return format!("{san} {translated_prefix} {translated_reason}.");
     }
     let translated = match advice {
+        "is a hidden masterpiece; it looks like a blunder at first glance, but it is the only winning move and drags the opponent into a helpless mating net" =>
+            "gizli bir şaheserdir; ilk bakışta büyük hata gibi görünür ama tek kazanan hamledir ve rakibi çaresiz bir mat ağına sürükler",
+        "is a brilliant tactical sacrifice; it turns the offered material into a sharp, forcing attack" =>
+            "keskin bir taktik fedadır; sunulan materyali zorlayıcı ve sert bir saldırıya dönüştürür",
+        "is a game-flipping blunder; it turns a winning or equal position upside down in one move and hands the entire eval bar to the opponent" =>
+            "oyunu tersine çeviren büyük hatadır; kazanan veya eşit konumu tek hamlede altüst edip tüm değerlendirme çubuğunu rakibe devreder",
+        "is a blunder in an already difficult position; regroup, shield the king, and search for forcing defensive resources" =>
+            "zaten zor bir konumdaki büyük hatadır; yeniden düzenlenin, şahı koruyun ve zorlayıcı savunma kaynakları arayın",
+        "is a great move because it keeps the initiative and puts the opponent under pressure" =>
+            "çok güçlü bir hamledir; çünkü inisiyatifi korur ve rakibi baskı altında tutar",
+        "is the best move because it finds the strongest continuation and keeps the position under control" =>
+            "en iyi hamledir; çünkü en güçlü devam yolunu bulur ve konumu kontrol altında tutar",
+        "is an excellent choice because it preserves the advantage while improving piece activity" =>
+            "çok iyi bir tercihtir; çünkü taş etkinliğini artırırken üstünlüğü korur",
+        "is a good move because it improves piece coordination and keeps the position sound" =>
+            "sağlam bir hamledir; çünkü taş koordinasyonunu geliştirir ve konumu sağlam tutar",
+        "follows opening theory because it develops naturally according to opening principles" =>
+            "açılış teorisine uygundur; çünkü açılış ilkelerine uygun doğal bir gelişim sağlar",
         "creates a fork against multiple targets; identify which valuable piece cannot be saved" =>
             "birden fazla hedefe çatal atıyor; hangi değerli taşın kurtarılamayacağını belirleyin",
         "leaves material vulnerable; check whether the opponent can win a piece with a forcing reply" =>
             "materyali savunmasız bırakıyor; rakibin zorlayıcı bir yanıtla taş kazanıp kazanamayacağını kontrol edin",
         "sets a tricky idea; calculate forcing replies before committing" =>
             "taktik bir fikir hazırlar; karar vermeden önce zorlayıcı yanıtları hesaplayın",
+        "sets a tricky trap; calculate forcing replies before committing" =>
+            "taktik bir tuzak kurar; karar vermeden önce zorlayıcı yanıtları hesaplayın",
         "is imprecise; a more forcing continuation would limit the opponent's counterplay" =>
             "tam isabetli değildir; daha zorlayıcı bir devam yolu rakibin karşı oyununu sınırlardı",
         "misses a stronger opportunity; compare forcing checks, captures, and threats" =>
@@ -237,6 +263,69 @@ enum CoachExpression {
     Concerned,
     Shocked,
     Neutral,
+}
+
+/// Coach's affective state, combining the move class with its dynamic reaction intensity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CoachMood {
+    Awed,
+    Admiring,
+    Flipped,
+    Recovering,
+    Expressed(CoachExpression),
+}
+
+fn coach_mood(class: Option<usize>, intensity: ReactionIntensity) -> CoachMood {
+    match intensity {
+        ReactionIntensity::DramaticBrilliant => CoachMood::Awed,
+        ReactionIntensity::CleanBrilliant => CoachMood::Admiring,
+        ReactionIntensity::GameFlipBlunder => CoachMood::Flipped,
+        ReactionIntensity::SlipBlunder => CoachMood::Recovering,
+        ReactionIntensity::Balanced => CoachMood::Expressed(coach_expression(class)),
+    }
+}
+
+fn coach_glow_alpha(mood: CoachMood) -> f32 {
+    match mood {
+        CoachMood::Awed => 0.85,
+        CoachMood::Admiring => 0.58,
+        CoachMood::Flipped => 0.82,
+        CoachMood::Recovering => 0.32,
+        CoachMood::Expressed(expression) => match expression {
+            CoachExpression::Excited => 0.48,
+            CoachExpression::Confident => 0.24,
+            CoachExpression::Cunning => 0.28,
+            CoachExpression::Concerned => 0.38,
+            CoachExpression::Shocked => 0.48,
+            CoachExpression::Neutral => 0.18,
+        },
+    }
+}
+
+fn coach_intensity_tint_and_glow(
+    class: Option<usize>,
+    intensity: ReactionIntensity,
+    accent: Color32,
+) -> (Color32, Color32) {
+    match intensity {
+        ReactionIntensity::DramaticBrilliant => (
+            Color32::from_rgb(230, 255, 250),
+            Color32::from_rgb(95, 255, 230),
+        ),
+        ReactionIntensity::CleanBrilliant => (
+            Color32::from_rgb(210, 255, 245),
+            Color32::from_rgb(65, 245, 220),
+        ),
+        ReactionIntensity::GameFlipBlunder => (
+            Color32::from_rgb(255, 195, 195),
+            Color32::from_rgb(255, 40, 55),
+        ),
+        ReactionIntensity::SlipBlunder => (
+            Color32::from_rgb(255, 232, 210),
+            Color32::from_rgb(255, 155, 60),
+        ),
+        ReactionIntensity::Balanced => coach_portrait_tint_and_glow(class, accent),
+    }
 }
 
 fn coach_expression(class: Option<usize>) -> CoachExpression {
@@ -1574,18 +1663,38 @@ impl CheckmateApp {
                         });
                     let center = (2..=5).contains(&(to.file() as usize))
                         && (2..=5).contains(&(to.rank() as usize));
-                    let sacrifice = matches!(classification.class, CLASS_BRILLIANT | CLASS_GREAT);
+                    let previous_move = played
+                        .checked_sub(1)
+                        .map(|previous| &self.game.moves[previous]);
+                    let sacrifice_cp =
+                        analysis::material_sacrifice_cp(position, movement, previous_move).max(
+                            analysis::poisoned_piece_sacrifice_cp(position, movement, next),
+                        );
                     let loss = analysis::material_drop(position, movement, next) > 0;
-                    let coach_text = coach_llm::commentary(
-                        classification.class,
-                        &self.game.sans[played],
-                        sacrifice,
-                        next.is_check(),
+                    let context = CoachContext {
+                        class: classification.class,
+                        san: &self.game.sans[played],
+                        before_cp: self.analysis_results[played]
+                            .as_ref()
+                            .map_or(0, |result| result.cp),
+                        after_cp: self.analysis_results[played + 1]
+                            .as_ref()
+                            .map_or(0, |result| result.cp),
+                        second_best_cp: self.analysis_results[played]
+                            .as_ref()
+                            .and_then(|result| result.second_cp),
+                        sacrifice_cp,
+                        pawn_move: movement.role() == Role::Pawn,
+                        win_loss: classification.loss.win_loss,
+                        side: position.turn(),
+                        mate: next.is_check(),
                         fork,
                         pin,
                         center,
                         loss,
-                    );
+                    };
+                    let intensity = coach_llm::reaction_intensity(&context);
+                    let coach_text = coach_llm::commentary_for_context(&context);
                     let coach_text = localized_coach(self.lang, &coach_text);
                     let best_move = self.move_best_san(played);
                     coach_bubble(
@@ -1593,6 +1702,7 @@ impl CheckmateApp {
                         self.lang,
                         &self.coach_portrait,
                         Some(classification.class),
+                        intensity,
                         &coach_text,
                         best_move.as_deref(),
                     );
@@ -1632,6 +1742,7 @@ impl CheckmateApp {
                 self.lang,
                 &self.coach_portrait,
                 None,
+                ReactionIntensity::Balanced,
                 self.lang.text(prompt),
                 None,
             );
@@ -2258,18 +2369,30 @@ fn coach_bubble(
     lang: UiLang,
     portrait: &TextureHandle,
     class: Option<usize>,
+    intensity: ReactionIntensity,
     commentary: &str,
     best_move: Option<&str>,
 ) {
-    let accent = class
-        .map(|class| label(class, lang).3)
-        .unwrap_or(Color32::from_rgb(112, 145, 180));
+    let accent = match intensity {
+        ReactionIntensity::DramaticBrilliant => Color32::from_rgb(95, 255, 230),
+        ReactionIntensity::GameFlipBlunder => Color32::from_rgb(255, 65, 75),
+        _ => class
+            .map(|class| label(class, lang).3)
+            .unwrap_or(Color32::from_rgb(112, 145, 180)),
+    };
     let bubble_fill = ui.visuals().faint_bg_color;
     let bubble_stroke = Stroke::new(1.0_f32, accent.linear_multiply(0.65));
 
     ui.horizontal_top(|ui| {
         let (avatar_rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-        draw_coach_avatar(ui.painter(), avatar_rect, portrait, class, accent);
+        draw_coach_avatar(
+            ui.painter(),
+            avatar_rect,
+            portrait,
+            class,
+            intensity,
+            accent,
+        );
         ui.add_space(6.0);
 
         let bubble_w = (ui.available_width() - 6.0).max(120.0);
@@ -2316,25 +2439,26 @@ fn draw_coach_avatar(
     rect: Rect,
     portrait: &TextureHandle,
     class: Option<usize>,
+    intensity: ReactionIntensity,
     accent: Color32,
 ) {
     let center = rect.center();
-    let expression = coach_expression(class);
-    let glow_alpha = match expression {
-        CoachExpression::Excited => 0.48,
-        CoachExpression::Confident => 0.24,
-        CoachExpression::Cunning => 0.28,
-        CoachExpression::Concerned => 0.38,
-        CoachExpression::Shocked => 0.48,
-        CoachExpression::Neutral => 0.18,
-    };
-    let (tint, glow) = coach_portrait_tint_and_glow(class, accent);
+    let mood = coach_mood(class, intensity);
+    let glow_alpha = coach_glow_alpha(mood);
+    let (tint, glow) = coach_intensity_tint_and_glow(class, intensity, accent);
     painter.image(
         portrait.id(),
         rect,
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
         tint,
     );
+    if matches!(mood, CoachMood::Awed | CoachMood::Flipped) {
+        painter.circle_stroke(
+            center,
+            21.5,
+            Stroke::new(1.5_f32, glow.linear_multiply(glow_alpha * 0.65)),
+        );
+    }
     painter.circle_stroke(
         center,
         20.5,
@@ -2581,6 +2705,98 @@ mod tests {
             coach_portrait_tint_and_glow(Some(CLASS_BLUNDER), accent).1,
             Color32::from_rgb(235, 55, 65)
         );
+    }
+
+    #[test]
+    fn coach_mood_distinguishes_dramatic_brilliant_from_game_flip_blunder() {
+        let awed = coach_mood(Some(CLASS_BRILLIANT), ReactionIntensity::DramaticBrilliant);
+        let admiring = coach_mood(Some(CLASS_BRILLIANT), ReactionIntensity::CleanBrilliant);
+        let flipped = coach_mood(Some(CLASS_BLUNDER), ReactionIntensity::GameFlipBlunder);
+        let recovering = coach_mood(Some(CLASS_BLUNDER), ReactionIntensity::SlipBlunder);
+        assert_eq!(awed, CoachMood::Awed);
+        assert_eq!(admiring, CoachMood::Admiring);
+        assert_eq!(flipped, CoachMood::Flipped);
+        assert_eq!(recovering, CoachMood::Recovering);
+        assert!(coach_glow_alpha(awed) > coach_glow_alpha(admiring));
+        assert!(coach_glow_alpha(flipped) > coach_glow_alpha(recovering));
+
+        let accent = Color32::WHITE;
+        let (awed_tint, awed_glow) = coach_intensity_tint_and_glow(
+            Some(CLASS_BRILLIANT),
+            ReactionIntensity::DramaticBrilliant,
+            accent,
+        );
+        let (_, clean_glow) = coach_intensity_tint_and_glow(
+            Some(CLASS_BRILLIANT),
+            ReactionIntensity::CleanBrilliant,
+            accent,
+        );
+        let (flip_tint, flip_glow) = coach_intensity_tint_and_glow(
+            Some(CLASS_BLUNDER),
+            ReactionIntensity::GameFlipBlunder,
+            accent,
+        );
+        let (_, slip_glow) = coach_intensity_tint_and_glow(
+            Some(CLASS_BLUNDER),
+            ReactionIntensity::SlipBlunder,
+            accent,
+        );
+        assert_ne!(awed_glow, clean_glow);
+        assert_ne!(flip_glow, slip_glow);
+        assert!(awed_glow.g() > awed_glow.r() && awed_tint.g() > awed_tint.r());
+        assert!(flip_glow.r() > flip_glow.g() && flip_tint.r() > flip_tint.g());
+    }
+
+    #[test]
+    fn localized_coach_translates_hidden_sacrifice_and_game_flip_reactions() {
+        let hidden = CoachContext {
+            class: CLASS_BRILLIANT,
+            san: "h6",
+            before_cp: 520,
+            after_cp: 520,
+            second_best_cp: Some(-250),
+            sacrifice_cp: 500,
+            pawn_move: true,
+            win_loss: 0.0,
+            side: Color::White,
+            mate: false,
+            fork: false,
+            pin: true,
+            center: false,
+            loss: true,
+        };
+        let flip = CoachContext {
+            class: CLASS_BLUNDER,
+            san: "Qd5",
+            before_cp: 130,
+            after_cp: -230,
+            second_best_cp: Some(120),
+            sacrifice_cp: 0,
+            pawn_move: false,
+            win_loss: 40.0,
+            side: Color::White,
+            mate: false,
+            fork: false,
+            pin: false,
+            center: true,
+            loss: true,
+        };
+        assert_eq!(
+            coach_llm::reaction_intensity(&hidden),
+            ReactionIntensity::DramaticBrilliant
+        );
+        assert_eq!(
+            coach_llm::reaction_intensity(&flip),
+            ReactionIntensity::GameFlipBlunder
+        );
+        let hidden_tr =
+            localized_coach(UiLang::Turkish, &coach_llm::commentary_for_context(&hidden));
+        let flip_tr = localized_coach(UiLang::Turkish, &coach_llm::commentary_for_context(&flip));
+        assert!(hidden_tr.starts_with("h6 gizli bir şaheserdir;"));
+        assert!(hidden_tr.contains("ilk bakışta büyük hata"));
+        assert!(hidden_tr.contains("mat ağına"));
+        assert!(flip_tr.starts_with("Qd5 oyunu tersine çeviren büyük hatadır;"));
+        assert!(flip_tr.contains("değerlendirme çubuğunu rakibe devreder"));
     }
 
     #[test]

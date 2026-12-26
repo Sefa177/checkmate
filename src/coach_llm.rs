@@ -1,9 +1,10 @@
 use crate::analysis::{
-    CLASS_BEST, CLASS_BLUNDER, CLASS_BOOK, CLASS_BRILLIANT, CLASS_EXCELLENT, CLASS_GOOD,
-    CLASS_GREAT, CLASS_INACCURACY, CLASS_MISS, CLASS_MISTAKE, CLASS_TRICKY,
+    player_win_pct, CLASS_BEST, CLASS_BLUNDER, CLASS_BOOK, CLASS_BRILLIANT, CLASS_EXCELLENT,
+    CLASS_GOOD, CLASS_GREAT, CLASS_INACCURACY, CLASS_MISS, CLASS_MISTAKE, CLASS_TRICKY,
 };
 use crate::coach_llm::train::Rng;
 use crate::kernels::{gemm_acc, gemm_at_acc, gemm_bt_acc};
+use shakmaty::Color;
 use std::fs;
 
 pub const V: usize = 256;
@@ -815,6 +816,311 @@ pub fn coach_token(prompt: &str, allowed: &[u8]) -> u8 {
     token
 }
 
+/// Strength of the Coach's reaction, derived from tactical secrecy and the eval-bar swing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReactionIntensity {
+    /// Pawn push or deep sacrifice that looks like a blunder but is the only winning move.
+    DramaticBrilliant,
+    /// Direct, sharp tactical sacrifice.
+    CleanBrilliant,
+    /// A winning or equal position flipped to losing in one move.
+    GameFlipBlunder,
+    /// An error committed in an already difficult or lost position.
+    SlipBlunder,
+    /// Class-consistent reaction calibrated to position pressure.
+    Balanced,
+}
+
+impl ReactionIntensity {
+    pub fn code(self) -> usize {
+        match self {
+            Self::DramaticBrilliant => 0,
+            Self::CleanBrilliant => 1,
+            Self::GameFlipBlunder => 2,
+            Self::SlipBlunder => 3,
+            Self::Balanced => 4,
+        }
+    }
+}
+
+/// Enriched per-move context shared by the hybrid Coach LLM and the UI reaction.
+/// Evaluations (`before_cp`, `after_cp`, `second_best_cp`) are White-relative centipawns;
+/// `side` is the color that played the move.
+#[derive(Clone, Copy, Debug)]
+pub struct CoachContext<'a> {
+    pub class: usize,
+    pub san: &'a str,
+    pub before_cp: i32,
+    pub after_cp: i32,
+    pub second_best_cp: Option<i32>,
+    pub sacrifice_cp: i32,
+    pub pawn_move: bool,
+    pub win_loss: f64,
+    pub side: Color,
+    pub mate: bool,
+    pub fork: bool,
+    pub pin: bool,
+    pub center: bool,
+    pub loss: bool,
+}
+
+impl<'a> CoachContext<'a> {
+    pub fn before_win_pct(&self) -> f64 {
+        player_win_pct(f64::from(self.before_cp), self.side)
+    }
+
+    pub fn after_win_pct(&self) -> f64 {
+        player_win_pct(f64::from(self.after_cp), self.side)
+    }
+
+    /// Win% gap between the played best move and the second-best engine line.
+    pub fn second_best_gap(&self) -> f64 {
+        self.second_best_cp.map_or(0.0, |cp| {
+            (self.before_win_pct() - player_win_pct(f64::from(cp), self.side)).max(0.0)
+        })
+    }
+
+    /// 3 = eval-bar flip, 2 = winning, 1 = already difficult, 0 = balanced.
+    pub fn position_pressure(&self) -> usize {
+        if reaction_intensity(self) == ReactionIntensity::GameFlipBlunder {
+            3
+        } else if self.before_win_pct() >= 58.0 {
+            2
+        } else if self.before_win_pct() <= 42.0 {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+pub fn reaction_intensity(ctx: &CoachContext<'_>) -> ReactionIntensity {
+    match ctx.class {
+        CLASS_BRILLIANT => {
+            let gap = ctx.second_best_gap();
+            let blunder_looking = (ctx.pawn_move && ctx.sacrifice_cp >= 200)
+                || ctx.sacrifice_cp >= 400
+                || (ctx.sacrifice_cp >= 200 && gap >= 12.0);
+            if blunder_looking {
+                ReactionIntensity::DramaticBrilliant
+            } else {
+                ReactionIntensity::CleanBrilliant
+            }
+        }
+        CLASS_BLUNDER => {
+            if ctx.before_win_pct() >= 58.0 && ctx.after_win_pct() <= 32.0 {
+                ReactionIntensity::GameFlipBlunder
+            } else {
+                ReactionIntensity::SlipBlunder
+            }
+        }
+        _ => ReactionIntensity::Balanced,
+    }
+}
+
+fn class_char(class: usize) -> char {
+    if class < 10 {
+        (b'0' + class as u8) as char
+    } else {
+        'A'
+    }
+}
+
+fn gap_bucket(gap: f64) -> usize {
+    if gap >= 15.0 {
+        2
+    } else if gap >= 5.0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Compact contextual prompt for the hybrid Coach transformer (`C{class}I{intensity}...`).
+pub fn prompt_enriched(ctx: &CoachContext<'_>) -> String {
+    format!(
+        "C{}I{}S{}M{}F{}P{}D{}L{}W{}G{}R{}",
+        class_char(ctx.class),
+        reaction_intensity(ctx).code(),
+        u8::from(ctx.sacrifice_cp >= 200 || ctx.loss),
+        u8::from(ctx.mate),
+        u8::from(ctx.fork),
+        u8::from(ctx.pin),
+        u8::from(ctx.center),
+        u8::from(ctx.loss),
+        ctx.position_pressure(),
+        gap_bucket(ctx.second_best_gap()),
+        u8::from(ctx.pawn_move),
+    )
+}
+
+/// Target explanation token for an enriched context. Dramatic reactions get dedicated
+/// tokens (`h`, `t`, `v`, `r`) so the transformer learns their distinct tones.
+pub fn target_enriched(ctx: &CoachContext<'_>) -> u8 {
+    match reaction_intensity(ctx) {
+        ReactionIntensity::DramaticBrilliant => b'h',
+        ReactionIntensity::CleanBrilliant => b't',
+        ReactionIntensity::GameFlipBlunder => b'v',
+        ReactionIntensity::SlipBlunder => b'r',
+        ReactionIntensity::Balanced => {
+            if ctx.mate {
+                return b'm';
+            }
+            match ctx.class {
+                CLASS_GREAT => match gap_bucket(ctx.second_best_gap()) {
+                    2 => b'o',
+                    _ if ctx.sacrifice_cp >= 200 => b's',
+                    _ => b'i',
+                },
+                CLASS_BEST => {
+                    if ctx.fork {
+                        b'f'
+                    } else if ctx.pin {
+                        b'p'
+                    } else if ctx.center {
+                        b'c'
+                    } else {
+                        b'i'
+                    }
+                }
+                CLASS_EXCELLENT | CLASS_GOOD => b'e',
+                CLASS_BOOK => b'b',
+                CLASS_TRICKY => b'u',
+                CLASS_INACCURACY => b'a',
+                CLASS_MISS => b'q',
+                CLASS_MISTAKE => {
+                    if ctx.loss {
+                        b'k'
+                    } else {
+                        b'a'
+                    }
+                }
+                _ => b'g',
+            }
+        }
+    }
+}
+
+pub const ALL_TARGETS: &[u8] = b"htvroiemsfpcaqkulbg";
+
+fn allowed_targets(class: usize) -> &'static [u8] {
+    match class {
+        CLASS_BRILLIANT | CLASS_GREAT | CLASS_BEST | CLASS_EXCELLENT | CLASS_GOOD | CLASS_BOOK => {
+            b"htoiemsfpbceg"
+        }
+        CLASS_TRICKY => b"ufmpsclg",
+        _ => b"vrakqlmfpscug",
+    }
+}
+
+const DRAMATIC_BRILLIANT_ADVICE: &str = "is a hidden masterpiece; it looks like a blunder at first glance, but it is the only winning move and drags the opponent into a helpless mating net";
+const CLEAN_BRILLIANT_ADVICE: &str =
+    "is a brilliant tactical sacrifice; it turns the offered material into a sharp, forcing attack";
+const GAME_FLIP_BLUNDER_ADVICE: &str = "is a game-flipping blunder; it turns a winning or equal position upside down in one move and hands the entire eval bar to the opponent";
+const SLIP_BLUNDER_ADVICE: &str = "is a blunder in an already difficult position; regroup, shield the king, and search for forcing defensive resources";
+
+fn contextual_advice(class: usize, token: u8) -> String {
+    let positive_class = matches!(
+        class,
+        CLASS_BRILLIANT | CLASS_GREAT | CLASS_BEST | CLASS_EXCELLENT | CLASS_GOOD | CLASS_BOOK
+    );
+    let reason = match token {
+        b'm' => Some("keeps the attack forcing and creates a mating threat"),
+        b's' => Some("turns the sacrifice into lasting initiative"),
+        b'f' => Some("creates a fork against multiple targets"),
+        b'p' => Some("reinforces a pin and restricts the defender"),
+        b'c' => Some("strengthens central control and activates your pieces"),
+        b'o' => Some("keeps the advantage as the only move under pressure"),
+        b'i' => Some("seizes the initiative with the strongest available continuation"),
+        b'e' => Some("preserves the advantage while improving piece activity"),
+        b'b' => Some("develops naturally according to opening principles"),
+        _ => None,
+    };
+    if positive_class {
+        let prefix = match class {
+            CLASS_BRILLIANT => "is brilliant",
+            CLASS_GREAT => "is a great move",
+            CLASS_BEST => "is the best move",
+            CLASS_EXCELLENT => "is an excellent choice",
+            CLASS_GOOD => "is a good move",
+            CLASS_BOOK => "follows opening theory",
+            _ => "is a strong move",
+        };
+        return match reason {
+            Some(reason) => format!("{prefix} because it {reason}"),
+            None => match class {
+                CLASS_BRILLIANT => {
+                    format!("{prefix} because it turns the sacrifice into a forcing attack")
+                }
+                CLASS_GREAT => {
+                    "keeps the initiative and puts the opponent under pressure".to_owned()
+                }
+                CLASS_BEST => {
+                    "finds the strongest continuation and keeps the position under control"
+                        .to_owned()
+                }
+                CLASS_EXCELLENT => {
+                    "preserves the advantage while improving piece activity".to_owned()
+                }
+                CLASS_GOOD => "improves piece coordination and keeps the position sound".to_owned(),
+                CLASS_BOOK => "develops naturally according to opening principles".to_owned(),
+                _ => format!("{prefix} and keeps the position playable"),
+            },
+        };
+    }
+    match (class, token) {
+        (CLASS_TRICKY, _) => "sets a tricky trap; calculate forcing replies before committing".to_owned(),
+        (CLASS_INACCURACY, _) => {
+            "is imprecise; a more forcing continuation would limit the opponent's counterplay"
+                .to_owned()
+        }
+        (CLASS_MISS, _) => {
+            "misses a stronger opportunity; compare forcing checks, captures, and threats"
+                .to_owned()
+        }
+        (CLASS_MISTAKE, _) => {
+            "is a mistake; check the opponent's forcing checks, captures, and threats before committing"
+                .to_owned()
+        }
+        (CLASS_BLUNDER, _) => {
+            "is a blunder; the opponent has a decisive forcing reply, so check every check, capture, and threat"
+                .to_owned()
+        }
+        _ if token == b'l' => {
+            "leaves material vulnerable; check whether the opponent can win a piece with a forcing reply"
+                .to_owned()
+        }
+        _ => "keeps the position playable; calculate forcing replies before committing".to_owned(),
+    }
+}
+
+/// Context-aware hybrid-llm commentary: the transformer chooses the tactical explanation
+/// token from its enriched prompt, while reaction intensity guarantees that dramatic
+/// brilliancies, eval-bar flips, and constructive slips keep their distinct tones.
+pub fn commentary_for_context(ctx: &CoachContext<'_>) -> String {
+    let prompt = prompt_enriched(ctx);
+    let expected = target_enriched(ctx);
+    let allowed = allowed_targets(ctx.class);
+    let token = coach_token(&prompt, allowed);
+    let token = if !allowed.contains(&token) {
+        expected
+    } else {
+        token
+    };
+    let advice = match (reaction_intensity(ctx), token) {
+        (ReactionIntensity::DramaticBrilliant, b'h') => DRAMATIC_BRILLIANT_ADVICE.to_owned(),
+        (ReactionIntensity::CleanBrilliant, b't') => CLEAN_BRILLIANT_ADVICE.to_owned(),
+        (ReactionIntensity::GameFlipBlunder, b'v') => GAME_FLIP_BLUNDER_ADVICE.to_owned(),
+        (ReactionIntensity::SlipBlunder, b'r') => SLIP_BLUNDER_ADVICE.to_owned(),
+        (ReactionIntensity::DramaticBrilliant, _) => DRAMATIC_BRILLIANT_ADVICE.to_owned(),
+        (ReactionIntensity::CleanBrilliant, _) => CLEAN_BRILLIANT_ADVICE.to_owned(),
+        (ReactionIntensity::GameFlipBlunder, _) => GAME_FLIP_BLUNDER_ADVICE.to_owned(),
+        (ReactionIntensity::SlipBlunder, _) => SLIP_BLUNDER_ADVICE.to_owned(),
+        _ => contextual_advice(ctx.class, token),
+    };
+    format!("{} {advice}.", ctx.san)
+}
+
 pub fn commentary(
     class: usize,
     san: &str,
@@ -955,5 +1261,108 @@ mod tests {
         assert!(advice.contains("b5 is the best move because it"));
         assert!(!advice.contains("vulnerable"));
         assert!(!advice.contains("mistake"));
+    }
+
+    fn context<'a>(
+        class: usize,
+        san: &'a str,
+        before_cp: i32,
+        after_cp: i32,
+        second_best_cp: Option<i32>,
+        sacrifice_cp: i32,
+        pawn_move: bool,
+    ) -> CoachContext<'a> {
+        let side = Color::White;
+        let before_win = player_win_pct(f64::from(before_cp), side);
+        let after_win = player_win_pct(f64::from(after_cp), side);
+        CoachContext {
+            class,
+            san,
+            before_cp,
+            after_cp,
+            second_best_cp,
+            sacrifice_cp,
+            pawn_move,
+            win_loss: (before_win - after_win).max(0.0),
+            side,
+            mate: false,
+            fork: false,
+            pin: true,
+            center: false,
+            loss: sacrifice_cp > 0 || after_win + 20.0 < before_win,
+        }
+    }
+
+    #[test]
+    fn dramatic_brilliant_and_game_flip_blunder_produce_distinct_dynamic_reactions() {
+        // 30. h6 !!: a pawn push that appears to hang a rook, yet is the only winning move.
+        let hidden = context(CLASS_BRILLIANT, "h6", 520, 520, Some(-250), 500, true);
+        assert_eq!(
+            reaction_intensity(&hidden),
+            ReactionIntensity::DramaticBrilliant
+        );
+        assert_eq!(target_enriched(&hidden), b'h');
+        assert_eq!(coach_token(&prompt_enriched(&hidden), ALL_TARGETS), b'h');
+        let hidden_text = commentary_for_context(&hidden);
+        assert!(hidden_text.starts_with("h6 is a hidden masterpiece;"));
+        assert!(hidden_text.contains("looks like a blunder at first glance"));
+        assert!(hidden_text.contains("helpless mating net"));
+        assert!(!hidden_text.contains("eval bar"));
+
+        // A game-flipping blunder reverses the eval bar from a winning position
+        // (61% -> 30% player win%): the dramatic shock reaction is intensity-gated.
+        let flip = context(CLASS_BLUNDER, "Qd5??", 130, -230, Some(120), 0, false);
+        assert_eq!(
+            reaction_intensity(&flip),
+            ReactionIntensity::GameFlipBlunder
+        );
+        assert_eq!(target_enriched(&flip), b'v');
+        let flip_prompt = prompt_enriched(&flip);
+        assert!(flip_prompt.contains("I2") && flip_prompt.contains("W3"));
+        let flip_text = commentary_for_context(&flip);
+        assert!(flip_text.starts_with("Qd5?? is a game-flipping blunder;"));
+        assert!(flip_text.contains("winning or equal position upside down"));
+        assert!(flip_text.contains("eval bar to the opponent"));
+        assert!(!flip_text.contains("hidden masterpiece"));
+
+        // Clean tactical sacrifices and slips in difficult positions stay distinct.
+        let clean = context(CLASS_BRILLIANT, "Bxf7", 120, 120, Some(90), 300, false);
+        assert_eq!(
+            reaction_intensity(&clean),
+            ReactionIntensity::CleanBrilliant
+        );
+        assert_eq!(target_enriched(&clean), b't');
+        let clean_text = commentary_for_context(&clean);
+        assert!(clean_text.contains("brilliant tactical sacrifice"));
+        assert!(!clean_text.contains("blunder at first glance"));
+
+        let slip = context(CLASS_BLUNDER, "a6?", -120, -360, Some(-100), 0, true);
+        assert_eq!(reaction_intensity(&slip), ReactionIntensity::SlipBlunder);
+        assert_eq!(target_enriched(&slip), b'r');
+        let slip_text = commentary_for_context(&slip);
+        assert!(slip_text.contains("already difficult position"));
+        assert!(slip_text.contains("regroup"));
+        assert!(!slip_text.contains("game-flipping"));
+    }
+
+    #[test]
+    fn contextual_commentary_for_good_classes_never_emits_error_warnings() {
+        for (class, before, after, second) in [
+            (CLASS_GREAT, -100, 60, Some(-350)),
+            (CLASS_BEST, 60, 65, Some(-20)),
+            (CLASS_EXCELLENT, 80, 70, Some(20)),
+            (CLASS_GOOD, 30, 25, Some(10)),
+            (CLASS_BOOK, 0, 0, None),
+        ] {
+            let ctx = context(class, "Nf3", before, after, second, 0, false);
+            let text = commentary_for_context(&ctx).to_lowercase();
+            assert!(text.starts_with("nf3 "), "class {class}: {text}");
+            for warning in ["blunder", "mistake", "vulnerable", "imprecise", "eval bar"] {
+                assert!(
+                    !text.contains(warning),
+                    "class {class} warned '{warning}': {text}"
+                );
+            }
+        }
     }
 }
