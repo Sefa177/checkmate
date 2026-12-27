@@ -85,9 +85,9 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     miss_min_loss: 2.0,
     miss_before_min: 55.0,
     miss_after_max: 50.0,
-    accuracy_scale: 103.1668,
-    accuracy_exponent: 0.048,
-    accuracy_offset: 3.1668,
+    accuracy_scale: 103.1669,
+    accuracy_exponent: 0.0475,
+    accuracy_offset: 3.1669,
     accuracy_floor: 3.0,
     harmonic_weight: 0.45,
     harmonic_floor: 11.0,
@@ -458,7 +458,11 @@ pub fn classify_move_legacy(
         }
     };
 
-    let class = if matches!(class, CLASS_EXCELLENT | CLASS_GOOD)
+    // `!? Tricky`: a still-playable move (3..=15 win% loss, so the game is not decided yet) that
+    // the engine does not play itself but that sets up a tactical threat or fork the opponent has
+    // to defend precisely, e.g. `7. Nb5` threatening `Nxc7+` against the king side.
+    let class = if matches!(class, CLASS_EXCELLENT | CLASS_GOOD | CLASS_INACCURACY)
+        && (3.0..=15.0).contains(&loss.win_loss)
         && is_tricky(
             position,
             played,
@@ -645,12 +649,32 @@ pub fn capture_see(captured_value: i32, target: Square, next: &Chess) -> i32 {
 }
 
 /// chess.com "Tricky" threat: a sacrifice, a mate threat or a fork (a check counts as a target).
-/// Retreats, promotions and recaptures never count.
+/// A quiet move also qualifies when it loads the same tactical shot for our next move, so the
+/// opponent has to find the single best defence (e.g. `7. Nb5`, threatening `Nxc7+` against the
+/// king side). Retreats, promotions and recaptures never count.
 fn is_threat(position: &Chess, movement: &Move, previous_move: Option<&Move>) -> bool {
-    let Some((from, to, promotion)) = normal_move(movement) else {
+    let Some((from, to, _)) = normal_move(movement) else {
         return false;
     };
     let me = position.turn();
+    if !is_threat_candidate(movement, previous_move, from, to, me) {
+        return false;
+    }
+    let Ok(next) = position.clone().play(movement) else {
+        return false;
+    };
+    is_direct_threat(position, movement, previous_move, to, me, &next)
+        || is_pending_threat(position, &next, me)
+}
+
+/// Retreats, promotions and recaptures are never threats, neither directly nor as a set-up.
+fn is_threat_candidate(
+    movement: &Move,
+    previous_move: Option<&Move>,
+    from: Square,
+    to: Square,
+    me: Color,
+) -> bool {
     let back = |square: Square| {
         if me == Color::White {
             square.rank() as i32
@@ -660,15 +684,21 @@ fn is_threat(position: &Chess, movement: &Move, previous_move: Option<&Move>) ->
     };
     let recapture = movement.is_capture()
         && previous_move.is_some_and(|previous| previous.is_capture() && previous.to() == to);
-    if promotion.is_some() || recapture || (!movement.is_capture() && back(to) < back(from)) {
-        return false;
-    }
+    movement.promotion().is_none() && !recapture && (movement.is_capture() || back(to) >= back(from))
+}
+
+/// The move itself sacrifices, forks (a check counts as a target) or forces mate in one.
+fn is_direct_threat(
+    position: &Chess,
+    movement: &Move,
+    previous_move: Option<&Move>,
+    to: Square,
+    me: Color,
+    next: &Chess,
+) -> bool {
     if is_material_sacrifice(position, movement, previous_move) {
         return true;
     }
-    let Ok(next) = position.clone().play(movement) else {
-        return false;
-    };
     let (board, occupied) = (next.board(), next.board().occupied());
     let targets = (board.attacks_from(to) & board.by_color(!me))
         .into_iter()
@@ -686,9 +716,41 @@ fn is_threat(position: &Chess, movement: &Move, previous_move: Option<&Move>) ->
     if next.is_check() || has_mate_in_one(position) {
         return false;
     }
-    let mut setup = next.into_setup(EnPassantMode::Legal);
+    let mut setup = next.clone().into_setup(EnPassantMode::Legal);
     (setup.turn, setup.ep_square) = (me, None);
     Chess::from_setup(setup, CastlingMode::Standard).is_ok_and(|passed| has_mate_in_one(&passed))
+}
+
+/// Whether our side would already threaten a fork or a sacrifice if the opponent answered with
+/// anything but the single best defence: the tactical shot lands on our following move instead
+/// (e.g. `7. Nb5` setting up `Nxc7+`). A shot that was already playable before the move does not
+/// count — the move has to set it up.
+fn is_pending_threat(position: &Chess, next: &Chess, me: Color) -> bool {
+    if next.is_check() {
+        return false;
+    }
+    let mut setup = next.clone().into_setup(EnPassantMode::Legal);
+    (setup.turn, setup.ep_square) = (me, None);
+    Chess::from_setup(setup, CastlingMode::Standard).is_ok_and(|attacking| {
+        let already = position.legal_moves();
+        attacking.legal_moves().iter().any(|movement| {
+            let Some((from, to, _)) = normal_move(movement) else {
+                return false;
+            };
+            if !is_threat_candidate(movement, None, from, to, me) {
+                return false;
+            }
+            // The tactical shot has to be new: our move must enable it.
+            if already.iter().any(|old| {
+                old.from() == Some(from) && old.to() == to && old.promotion() == movement.promotion()
+            }) {
+                return false;
+            }
+            attacking.clone().play(movement).is_ok_and(|after| {
+                is_direct_threat(&attacking, movement, None, to, me, &after)
+            })
+        })
+    })
 }
 
 fn has_mate_in_one(position: &Chess) -> bool {
@@ -2178,5 +2240,26 @@ mod tests {
             transposed_back,
             "expected immortal.pgn to transpose back into a book position after leaving theory"
         );
+    }
+
+    #[test]
+    fn chessboardcrusher_game_marks_tricky_setup_and_double_brilliant() {
+        let pgn = include_str!("../data/benchmark/ChessBoardCrusher3000_vs_AdoredIntegrity.pgn");
+        let eval_data = include_str!(
+            "../data/benchmark/ChessBoardCrusher3000_vs_AdoredIntegrity.eval"
+        );
+        let game = crate::pgn::parse(pgn).unwrap();
+        let evals = eval_rows(eval_data);
+        let classes = classify_evaluated_game(pgn, &evals);
+
+        // `7. Nb5` is quiet but loads `Nxc7+` for the next move: `!? Tricky`.
+        assert_eq!(game.sans[12], "Nb5");
+        assert_eq!(classes[12], CLASS_TRICKY);
+
+        // The knight dance finishes with two sacrifices: `9. Nc4` and `10. Nd6+`.
+        assert_eq!(game.sans[16], "Nc4");
+        assert_eq!(classes[16], CLASS_BRILLIANT);
+        assert_eq!(game.sans[18], "Nd6+");
+        assert_eq!(classes[18], CLASS_BRILLIANT);
     }
 }
