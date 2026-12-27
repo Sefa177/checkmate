@@ -458,11 +458,13 @@ pub fn classify_move_legacy(
         }
     };
 
-    // `!? Tricky`: a still-playable move (3..=15 win% loss, so the game is not decided yet) that
-    // the engine does not play itself but that sets up a tactical threat or fork the opponent has
-    // to defend precisely, e.g. `7. Nb5` threatening `Nxc7+` against the king side.
+    // `!? Tricky`: a still-playable move (best_loss..=15 win% loss, so the game is not decided
+    // yet) that the engine does not play itself but that sets up a tactical threat or fork the
+    // opponent has to defend precisely, e.g. `7. Nb5` threatening `Nxc7+` against the king side.
+    // The floor is `best_loss` (1.2), not 3.0, so a live Stockfish `7. Nb5` scoring 1.2..3.0
+    // win% loss stays in the Excellent band and still gets `!?` instead of losing it to `8. Ne5`.
     let class = if matches!(class, CLASS_EXCELLENT | CLASS_GOOD | CLASS_INACCURACY)
-        && (3.0..=15.0).contains(&loss.win_loss)
+        && (REVIEW_CONFIG.best_loss..=15.0).contains(&loss.win_loss)
         && is_tricky(
             position,
             played,
@@ -2239,6 +2241,49 @@ mod tests {
         assert!(
             transposed_back,
             "expected immortal.pgn to transpose back into a book position after leaving theory"
+        );
+    }
+
+    #[test]
+    fn live_stockfish_nb5_with_two_percent_loss_is_still_tricky() {
+        // Live Stockfish 19 scores `7. Nb5` only ~2.0 win% below the best line (+0.30 -> +0.08),
+        // i.e. inside the Excellent band, while `8. Ne5` would sit above the old 3.0 floor.
+        let before_qe6 = position(&[
+            "e4", "d5", "exd5", "Qxd5", "Nc3", "Qa5", "b4", "Qe5+", "Be2", "Nf6", "Nf3",
+        ]);
+        let qe6 = San::from_ascii(b"Qe6").unwrap().to_move(&before_qe6).unwrap();
+        let position = before_qe6.clone().play(&qe6).unwrap();
+        let nb5 = San::from_ascii(b"Nb5").unwrap().to_move(&position).unwrap();
+        let next = position.clone().play(&nb5).unwrap();
+        let result = classify_move(
+            &position,
+            &nb5,
+            &next,
+            Some(&qe6),
+            MoveScore {
+                before_cp: 30,
+                after_cp: 8,
+                second_best_cp: Some(18),
+                // Only `7... Qc6` survives `Nxc7+`; every other reply loses the queen.
+                opponent_second_best_cp: Some(160),
+                best_uci: Some("c1f4"),
+                previous_class: Some(CLASS_BEST),
+            },
+        );
+        assert!(
+            (result.loss.win_loss - 2.0).abs() < 0.2,
+            "expected ~2.0% win_loss, got {:.4}",
+            result.loss.win_loss
+        );
+        assert!(
+            REVIEW_CONFIG.best_loss < result.loss.win_loss
+                && result.loss.win_loss < 3.0,
+            "the live score must stay inside the old Excellent-only band, got {:.4}",
+            result.loss.win_loss
+        );
+        assert_eq!(
+            result.class, CLASS_TRICKY,
+            "7. Nb5 must be marked !? Tricky at a 2.0% live win_loss"
         );
     }
 
