@@ -2,34 +2,34 @@
 
 **Dil:** [🇬🇧 English](README.md) · [🇹🇷 Türkçe](README.tr.md)
 
-![Version](https://img.shields.io/badge/Checkmate-v4.6.2-2f6feb?style=for-the-badge)
+![Version](https://img.shields.io/badge/Checkmate-v4.10.0-2f6feb?style=for-the-badge)
 ![Rust](https://img.shields.io/badge/Rust-2021-dea584?style=for-the-badge&logo=rust)
 ![SIMD](https://img.shields.io/badge/NASM-AVX1%2FFMA3-6f42c1?style=for-the-badge)
 ![Platforms](https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20Android%20APK-1f883d?style=for-the-badge)
-![Tests](https://img.shields.io/badge/Tests-60%2F60%20Passing-0e8a16?style=for-the-badge)
+![Tests](https://img.shields.io/badge/Tests-70%2F70%20Passing-0e8a16?style=for-the-badge)
 ![License](https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge)
 
 Rust + egui ile geliştirilmiş yerel, çevrimdışı öncelikli bir satranç arayüzü: gömülü Stockfish 19 ile oyun ve düellolar, CAPS2 oyun incelemesi, sinirsel hamle sınıflandırıcısı, cihaz üzerinde çalışan Transformer koç ve tam PGN/FEN analizi — Linux, Windows ve Android'de.
 
 ## İndirmeler
 
-Hazır derlenmiş dosyalar [Releases](https://github.com/Sefa177/checkmate/releases) sayfasında yayımlanır (v4.6.2):
+Hazır derlenmiş dosyalar [Releases](https://github.com/Sefa177/checkmate/releases) sayfasında yayımlanır (v4.10.0):
 
 | Platform | Doğrudan indirme |
 | --- | --- |
-| Linux x86_64 | [`Checkmate-linux-x64`](https://github.com/Sefa177/checkmate/releases/download/v4.6.2/Checkmate-linux-x64) |
-| Windows x64 | [`Checkmate-windows-x64.exe`](https://github.com/Sefa177/checkmate/releases/download/v4.6.2/Checkmate-windows-x64.exe) |
-| Android arm64 | [`Checkmate-android-arm64.apk`](https://github.com/Sefa177/checkmate/releases/download/v4.6.2/Checkmate-android-arm64.apk) |
+| Linux x86_64 | [`Checkmate-linux-x64`](https://github.com/Sefa177/checkmate/releases/download/v4.10.0/Checkmate-linux-x64) |
+| Windows x64 | [`Checkmate-windows-x64.exe`](https://github.com/Sefa177/checkmate/releases/download/v4.10.0/Checkmate-windows-x64.exe) |
+| Android arm64 | [`Checkmate-android-arm64.apk`](https://github.com/Sefa177/checkmate/releases/download/v4.10.0/Checkmate-android-arm64.apk) |
 
 Stockfish 19 her sürüm derlemesine gömülü olarak gelir; arayüzden özel bir motor da seçilebilir.
 
-## v4.6.2 Öne Çıkanlar
+## v4.10.0 Öne Çıkanlar
 
 ### 1. Gömülü Stockfish 19 ve CAPS2 Analizi
 
 Motora karşı oynayın, Stockfish–Stockfish düelloları çalıştırın veya içe aktarılan bir oyunu CAPS2 inceleme hattıyla etiketleyin:
 
-- Arama derinliği ile tepki hızı arasında denge kurmak için **Quick / Balanced / Deep** (Hızlı / Dengeli / Derin) analiz hızları.
+- Arama derinliği ile tepki hızı arasında denge kurmak için **Quick / Balanced / Deep / Extra** (Hızlı / Dengeli / Derin / Ekstra) analiz hızları; 4. en derin mod olan **Ekstra**, kalibre edilmiş CAPS2 puanlamasını koruyarak `depth 24`, `2000 ms`, **`5-line MultiPV`** araması çalıştırır.
 - İki taraf için **Accuracy%** (Doğruluk%) ve **Est. rating** (Tahmini ELO) özetleri; ayrıca sınıf dağılımı ve hamle bazlı değerlendirme çubukları.
 - **Ezici üstünlük / mat ağı kalibrasyonu:** `±600 cp` veya daha üstün konumlarda (zorunlu matlar dahil) kazanma yüzdesi eğrisi doygunluğa ulaşır. Bu nedenle mat mesafesini kısaltmadan tempo harcayan veya `≥ 15 cp` kaybeden en iyi olmayan hamle, `★ Best` yığınına karışmak yerine `✓ Excellent` olarak notlandırılır. Daha büyük sapmalar (`≥ 110 cp` veya matı iki yarım hamleden fazla geciktirmek) `Good` sınıfına düşer; böylece Best/Excellent dağılımı Chess.com incelemeleriyle uyumlu kalır.
 
@@ -43,6 +43,7 @@ Motora karşı oynayın, Stockfish–Stockfish düelloları çalıştırın veya
 
 - **RoPE**, **RMSNorm**, **SwiGLU** ve **KV-Cache** mimarilerine sahip 462 KB gömülü Transformer (`data/coach_weights.bin`), bağlama duyarlı yorumları tamamen cihaz üzerinde üretir — API anahtarı yok, ağ çağrısı yok.
 - Kural tabanlı ve dil modeli tabanlı hibrit çözümleyici, `CoachContext` üzerinden dinamik **tepki şiddeti** ile konuma tepki verir; sakin konumsal hamleler ile gösterişli fedalar farklı tonlarda yorumlanır.
+- Somut taktiksel motif motoru (`src/motifs.rs`) **çatal (fork)**, **açmaz (pin)** ve **açarak saldırı/şah (discovered attacks/checks)** motiflerini tespit eder; hata ve vahim hatalarda rakibin en iyi karşı taktik tehditlerini açıklar, çeşitlendirilmiş cümle kalıpları kullanır ve iki dilli **İngilizce / Türkçe** Koç yorumları sunar.
 - Paul Morphy portresiyle (`assets/coach.png`) birlikte gelir; koç avatarını özelleştirmek için kendi `coach.png` (veya `coach.jpg`) dosyanızı çalıştırılabilir dosyanın yanına ya da `~/.config/checkmate/` klasörüne koyun.
 
 ### 4. Oyuncu Şeritleri, ELO ve Hamle Bazlı Dijital Saatler (`[%clk ...]`)
@@ -70,6 +71,7 @@ cargo test
 | CAPS2 değerlendirmesi, doğruluk ve hamle sınıflandırması | `src/analysis.rs` |
 | FP16 sinirsel sınıflandırıcı ve SIMD çekirdekleri | `src/nn_classifier.rs`, `src/kernels.rs`, `asm/kernels.asm` |
 | Çevrimdışı Transformer koç ve eğitim verisi | `src/coach_llm.rs`, `src/coach_llm/train.rs`, `examples/train_coach.rs` |
+| Konumsal ve taktiksel motif motoru (çatal, açmaz, açarak saldırı/şah) | `src/motifs.rs` |
 | PGN/FEN ayrıştırma, saatler ve dışa aktarma | `src/pgn.rs`, `src/board.rs` |
 | egui arayüzü, yerelleştirme ve iletişim kutuları | `src/ui.rs` |
 | Gömülü ağırlıklar, açılışlar ve varlıklar | `data/`, `assets/` |
