@@ -13,9 +13,7 @@ use eframe::egui::{
     self, Align2, Color32, Context, FontId, Key, Pos2, Rect, RichText, Sense, Stroke,
     TextureHandle, Theme, Ui, Vec2,
 };
-use shakmaty::{
-    san::SanPlus, uci::UciMove, Bitboard, CastlingMode, Color, Piece, Position, Role, Square,
-};
+use shakmaty::{san::SanPlus, uci::UciMove, CastlingMode, Color, Piece, Position, Role, Square};
 #[cfg(target_os = "android")]
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::{
@@ -1670,27 +1668,14 @@ impl CheckmateApp {
                     let movement = &self.game.moves[played];
                     let position = &self.game.positions[played];
                     let next = &self.game.positions[played + 1];
-                    let board = next.board();
                     let to = movement.to();
-                    let fork = (board.attacks_from(to) & board.by_color(next.turn())).count() >= 2;
-                    let sliders = board.by_color(!next.turn())
-                        & (board.bishops() | board.rooks() | board.queens());
-                    let pin = (board.kings() & board.by_color(next.turn()))
-                        .first()
-                        .is_some_and(|king| {
-                            let occupied = board.occupied();
-                            let existing = board.attacks_to(king, !next.turn(), occupied) & sliders;
-                            (board.by_color(next.turn()) & !board.kings())
-                                .into_iter()
-                                .any(|blocker| {
-                                    let revealed = board.attacks_to(
-                                        king,
-                                        !next.turn(),
-                                        occupied & !Bitboard::from_square(blocker),
-                                    ) & sliders;
-                                    (revealed & !existing).count() > 0
-                                })
-                        });
+                    let tactics = crate::motifs::tactical_motifs(position, movement);
+                    let fork = tactics
+                        .iter()
+                        .any(|t| matches!(t, crate::motifs::Tactic::Fork { .. }));
+                    let pin = tactics
+                        .iter()
+                        .any(|t| matches!(t, crate::motifs::Tactic::Pin { .. }));
                     let center = (2..=5).contains(&(to.file() as usize))
                         && (2..=5).contains(&(to.rank() as usize));
                     let previous_move = played
@@ -1727,8 +1712,32 @@ impl CheckmateApp {
                         loss,
                     };
                     let intensity = coach_llm::reaction_intensity(&context);
-                    let mut coach_text =
-                        coach_llm::commentary_for_context_lang(&context, self.lang.coach_lang());
+                    let lang = self.lang.coach_lang();
+                    let reply = self.analysis_results[played + 1]
+                        .as_ref()
+                        .and_then(|result| result.best.as_deref());
+                    let tactical = crate::motifs::tactical_commentary(
+                        position,
+                        movement,
+                        classification.class,
+                        reply,
+                        lang,
+                    );
+                    let mut coach_text = if matches!(
+                        classification.class,
+                        CLASS_BRILLIANT | CLASS_GREAT | CLASS_BEST | CLASS_EXCELLENT
+                    ) {
+                        tactical.unwrap_or_else(|| {
+                            coach_llm::commentary_for_context_at(&context, lang, played)
+                        })
+                    } else {
+                        let mut text = coach_llm::commentary_for_context_at(&context, lang, played);
+                        if let Some(threat) = tactical {
+                            text.push(' ');
+                            text.push_str(&threat);
+                        }
+                        text
+                    };
                     let note = crate::motifs::strategic_note(
                         position,
                         movement,
@@ -2495,7 +2504,7 @@ fn draw_player_bar(
         Color32::from_rgb(62, 72, 86)
     };
     painter.rect_filled(rect, 6.0, background);
-    painter.rect_stroke(rect, 6.0, Stroke::new(1.0, border));
+    painter.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, border));
 
     let dot_center = Pos2::new(rect.min.x + 17.0, rect.center().y);
     let dot_fill = if color == Color::White {
@@ -2507,7 +2516,7 @@ fn draw_player_bar(
     painter.circle_stroke(
         dot_center,
         7.0,
-        Stroke::new(1.0, Color32::from_rgb(150, 160, 175)),
+        Stroke::new(1.0_f32, Color32::from_rgb(150, 160, 175)),
     );
 
     painter.text(

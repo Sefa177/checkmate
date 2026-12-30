@@ -1230,6 +1230,11 @@ pub fn commentary_for_context_lang(ctx: &CoachContext<'_>, lang: Lang) -> String
     } else {
         token
     };
+    let token = match token {
+        b'f' if !ctx.fork => b'g',
+        b'p' if !ctx.pin => b'g',
+        _ => token,
+    };
     let advice = match reaction_intensity(ctx) {
         ReactionIntensity::DramaticBrilliant => DRAMATIC_BRILLIANT_ADVICE_TR.to_owned(),
         ReactionIntensity::CleanBrilliant => CLEAN_BRILLIANT_ADVICE_TR.to_owned(),
@@ -1259,6 +1264,11 @@ pub fn commentary_for_context(ctx: &CoachContext<'_>) -> String {
     } else {
         token
     };
+    let token = match token {
+        b'f' if !ctx.fork => b'g',
+        b'p' if !ctx.pin => b'g',
+        _ => token,
+    };
     let advice = match (reaction_intensity(ctx), token) {
         (ReactionIntensity::DramaticBrilliant, b'h') => DRAMATIC_BRILLIANT_ADVICE.to_owned(),
         (ReactionIntensity::CleanBrilliant, b't') => CLEAN_BRILLIANT_ADVICE.to_owned(),
@@ -1278,6 +1288,60 @@ pub fn commentary_for_context(ctx: &CoachContext<'_>) -> String {
         return text;
     }
     format!("{} {}.", ctx.san, contextual_advice(ctx.class, b'g'))
+}
+
+/// Vary recurring positional advice by the move's ply, keeping reviews reproducible.
+pub fn commentary_for_context_at(ctx: &CoachContext<'_>, lang: Lang, ply: usize) -> String {
+    let mut text = commentary_for_context_lang(ctx, lang);
+    let variants: &[(&str, &[&str])] = match lang {
+        Lang::En => &[
+            (
+                "keeps the initiative and puts the opponent under pressure",
+                &[
+                    "keeps the initiative and puts the opponent under pressure",
+                    "maintains the initiative and keeps the opponent busy",
+                    "sustains the pressure and retains the initiative",
+                    "keeps the opponent on the defensive",
+                ],
+            ),
+            (
+                "seizes the initiative with the strongest available continuation",
+                &[
+                    "seizes the initiative with the strongest available continuation",
+                    "takes the initiative with a strong continuation",
+                    "puts the opponent under pressure with an active continuation",
+                    "claims the initiative by keeping the play active",
+                ],
+            ),
+        ],
+        Lang::Tr => &[
+            (
+                "inisiyatifi korur ve rakibi baskı altında tutar",
+                &[
+                    "inisiyatifi korur ve rakibi baskı altında tutar",
+                    "inisiyatifi sürdürerek rakibi savunmaya iter",
+                    "rakibe baskı yapmaya devam eder",
+                    "rakibi savunmada tutarak inisiyatifi korur",
+                ],
+            ),
+            (
+                "en güçlü devam yoluyla inisiyatifi ele geçirir",
+                &[
+                    "en güçlü devam yoluyla inisiyatifi ele geçirir",
+                    "güçlü bir devamla inisiyatifi alır",
+                    "etkin oyunuyla rakibi baskı altına alır",
+                    "oyunu etkin tutarak inisiyatifi kazanır",
+                ],
+            ),
+        ],
+    };
+    for (original, alternatives) in variants {
+        if text.contains(original) {
+            text = text.replace(original, alternatives[ply % alternatives.len()]);
+            break;
+        }
+    }
+    text
 }
 
 pub fn commentary(
