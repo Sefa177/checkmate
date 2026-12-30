@@ -28,6 +28,43 @@ fn dot_rust(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+#[cfg(target_arch = "aarch64")]
+fn axpy_neon(y: &mut [f32], x: &[f32], a: f32) {
+    use std::arch::aarch64::*;
+    let split = y.len() & !3;
+    for (dst, src) in y[..split].chunks_exact_mut(4).zip(x[..split].chunks_exact(4)) {
+        // SAFETY: NEON is baseline on aarch64; both chunks hold exactly 4 f32.
+        unsafe {
+            let sum = vfmaq_n_f32(vld1q_f32(dst.as_ptr()), vld1q_f32(src.as_ptr()), a);
+            vst1q_f32(dst.as_mut_ptr(), sum);
+        }
+    }
+    axpy_rust(&mut y[split..], &x[split..], a);
+}
+
+#[cfg(target_arch = "aarch64")]
+fn dot_neon(a: &[f32], b: &[f32]) -> f32 {
+    use std::arch::aarch64::*;
+    let split = a.len() & !15;
+    // SAFETY: NEON is baseline on aarch64.
+    let mut acc = unsafe { [vdupq_n_f32(0.0); 4] };
+    for (ca, cb) in a[..split].chunks_exact(16).zip(b[..split].chunks_exact(16)) {
+        for (i, sum) in acc.iter_mut().enumerate() {
+            // SAFETY: each chunk holds 16 f32, so offsets 0..16 are in bounds.
+            unsafe {
+                *sum = vfmaq_f32(
+                    *sum,
+                    vld1q_f32(ca.as_ptr().add(4 * i)),
+                    vld1q_f32(cb.as_ptr().add(4 * i)),
+                );
+            }
+        }
+    }
+    // SAFETY: NEON is baseline on aarch64.
+    let head = unsafe { vaddvq_f32(vaddq_f32(vaddq_f32(acc[0], acc[1]), vaddq_f32(acc[2], acc[3]))) };
+    head + dot_rust(&a[split..], &b[split..])
+}
+
 pub fn axpy_f32(y: &mut [f32], x: &[f32], a: f32) {
     assert_eq!(y.len(), x.len());
     #[cfg(has_nasm_kernels)]
@@ -36,6 +73,9 @@ pub fn axpy_f32(y: &mut [f32], x: &[f32], a: f32) {
         unsafe { nasm_axpy_f32(y.as_mut_ptr(), x.as_ptr(), a, y.len()) };
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    axpy_neon(y, x, a);
+    #[cfg(not(target_arch = "aarch64"))]
     axpy_rust(y, x, a);
 }
 
@@ -46,6 +86,9 @@ pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
         // SAFETY: the NASM routine reads exactly the validated slice lengths.
         return unsafe { nasm_dot_f32(a.as_ptr(), b.as_ptr(), a.len()) };
     }
+    #[cfg(target_arch = "aarch64")]
+    return dot_neon(a, b);
+    #[cfg(not(target_arch = "aarch64"))]
     dot_rust(a, b)
 }
 

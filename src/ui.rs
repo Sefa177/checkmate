@@ -1727,8 +1727,20 @@ impl CheckmateApp {
                         loss,
                     };
                     let intensity = coach_llm::reaction_intensity(&context);
-                    let coach_text =
+                    let mut coach_text =
                         coach_llm::commentary_for_context_lang(&context, self.lang.coach_lang());
+                    let note = crate::motifs::strategic_note(
+                        position,
+                        movement,
+                        self.analysis_results[played]
+                            .as_ref()
+                            .and_then(|result| result.best.as_deref()),
+                        self.lang.coach_lang(),
+                    );
+                    if !note.is_empty() {
+                        coach_text.push(' ');
+                        coach_text.push_str(&note);
+                    }
                     let best_move = self.move_best_san(played);
                     coach_bubble(
                         ui,
