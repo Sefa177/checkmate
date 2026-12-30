@@ -2,7 +2,7 @@
 
 **Language:** [🇬🇧 English](README.md) · [🇹🇷 Türkçe](README.tr.md)
 
-![Version](https://img.shields.io/badge/Checkmate-v4.6.2-2f6feb?style=for-the-badge)
+![Version](https://img.shields.io/badge/Checkmate-v4.8.0-2f6feb?style=for-the-badge)
 ![Rust](https://img.shields.io/badge/Rust-2021-dea584?style=for-the-badge&logo=rust)
 ![SIMD](https://img.shields.io/badge/NASM-AVX1%2FFMA3-6f42c1?style=for-the-badge)
 ![Platforms](https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20Android%20APK-1f883d?style=for-the-badge)
