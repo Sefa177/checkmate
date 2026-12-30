@@ -1,8 +1,8 @@
 use crate::{
     analysis::{
-        self, classify_move, game_accuracy, win_pct, MoveScore, CLASS_BEST, CLASS_BLUNDER,
-        CLASS_BOOK, CLASS_BRILLIANT, CLASS_EXCELLENT, CLASS_GOOD, CLASS_GREAT, CLASS_INACCURACY,
-        CLASS_MISS, CLASS_MISTAKE, CLASS_TRICKY,
+        self, classify_move, game_accuracy, win_pct, MoveScore, CLASS_BEST,
+        CLASS_BLUNDER, CLASS_BOOK, CLASS_BRILLIANT, CLASS_EXCELLENT, CLASS_GOOD, CLASS_GREAT,
+        CLASS_INACCURACY, CLASS_MISS, CLASS_MISTAKE, CLASS_TRICKY,
     },
     board::{parse_fen, to_fen, Game},
     coach_llm::{self, CoachContext, ReactionIntensity},
@@ -71,6 +71,7 @@ impl UiLang {
             "Quick" => "Hızlı",
             "Balanced" => "Dengeli",
             "Deep" => "Derin",
+            "Extra" => "Ekstra",
             "Dark theme" => "Koyu tema",
             "Light theme" => "Açık tema",
             "Load FEN" => "FEN Yükle",
@@ -1449,29 +1450,34 @@ impl CheckmateApp {
 
         ui.horizontal(|ui| {
             ui.label(self.lang.text("Engine"));
-            if ui
-                .selectable_label(self.speed == SearchSpeed::Quick, self.lang.text("Quick"))
-                .clicked()
-            {
-                self.speed = SearchSpeed::Quick;
-                self.speed_changed();
-            }
-            if ui
-                .selectable_label(
-                    self.speed == SearchSpeed::Balanced,
-                    self.lang.text("Balanced"),
-                )
-                .clicked()
-            {
-                self.speed = SearchSpeed::Balanced;
-                self.speed_changed();
-            }
-            if ui
-                .selectable_label(self.speed == SearchSpeed::Deep, self.lang.text("Deep"))
-                .clicked()
-            {
-                self.speed = SearchSpeed::Deep;
-                self.speed_changed();
+            for speed in [
+                SearchSpeed::Quick,
+                SearchSpeed::Balanced,
+                SearchSpeed::Deep,
+                SearchSpeed::Extra,
+            ] {
+                let tooltip = match self.lang {
+                    UiLang::English => format!(
+                        "Depth {}, {} ms, MultiPV {}",
+                        speed.analysis_depth(),
+                        speed.analysis_time_ms(),
+                        speed.multipv()
+                    ),
+                    UiLang::Turkish => format!(
+                        "Derinlik {}, {} ms, MultiPV {}",
+                        speed.analysis_depth(),
+                        speed.analysis_time_ms(),
+                        speed.multipv()
+                    ),
+                };
+                if ui
+                    .selectable_label(self.speed == speed, self.lang.text(speed.label()))
+                    .on_hover_text(tooltip)
+                    .clicked()
+                {
+                    self.speed = speed;
+                    self.speed_changed();
+                }
             }
         });
         ui.horizontal(|ui| {
@@ -1629,13 +1635,14 @@ impl CheckmateApp {
         if self.analysis_running {
             ui.horizontal(|ui| {
                 ui.label(format!(
-                    "{} {}/{}",
+                    "{} {}/{} · {}",
                     self.lang.text("Analyzing"),
                     self.analysis_results
                         .iter()
                         .take_while(|entry| entry.is_some())
                         .count(),
-                    self.analysis_results.len()
+                    self.analysis_results.len(),
+                    self.lang.text(self.speed.label())
                 ));
                 if ui.button(self.lang.text("Cancel")).clicked() {
                     self.invalidate_work();
@@ -2742,6 +2749,7 @@ fn parse_immortal_eval() -> Vec<Option<EngineAnalysis>> {
                 mate,
                 best,
                 second_cp,
+                ..EngineAnalysis::default()
             })
         })
         .collect()

@@ -20,22 +20,42 @@ pub enum SearchSpeed {
     Quick,
     Balanced,
     Deep,
+    Extra,
 }
 
 impl SearchSpeed {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Quick => "Quick",
+            Self::Balanced => "Balanced",
+            Self::Deep => "Deep",
+            Self::Extra => "Extra",
+        }
+    }
+
     pub fn analysis_depth(self) -> u32 {
         match self {
             Self::Quick => 12,
             Self::Balanced => 15,
             Self::Deep => 18,
+            Self::Extra => 24,
         }
     }
 
-    fn analysis_time_ms(self) -> u64 {
+    pub fn analysis_time_ms(self) -> u64 {
         match self {
             Self::Quick => 80,
             Self::Balanced => 180,
             Self::Deep => 400,
+            Self::Extra => 2_000,
+        }
+    }
+
+    /// Number of principal variations requested for position analysis.
+    pub fn multipv(self) -> u32 {
+        match self {
+            Self::Quick | Self::Balanced | Self::Deep => crate::analysis::REVIEW_CONFIG.multipv,
+            Self::Extra => 5,
         }
     }
 
@@ -44,8 +64,17 @@ impl SearchSpeed {
             Self::Quick => 80,
             Self::Balanced => 180,
             Self::Deep => 400,
+            Self::Extra => 2_000,
         }
     }
+}
+
+/// One principal variation, with scores from White's perspective.
+#[derive(Clone, Debug)]
+pub struct EngineLine {
+    pub cp: i32,
+    pub mate: Option<i32>,
+    pub pv: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -57,6 +86,8 @@ pub struct EngineAnalysis {
     pub best: Option<String>,
     /// Second-best centipawn score from White's perspective.
     pub second_cp: Option<i32>,
+    /// Available MultiPV lines, ordered by their UCI MultiPV index.
+    pub lines: Vec<EngineLine>,
 }
 
 #[derive(Clone, Debug)]
@@ -309,12 +340,7 @@ impl UciEngine {
         Ok((name, elo_min, elo_max))
     }
 
-    fn analyze(
-        &mut self,
-        fen: &str,
-        multipv: u32,
-        speed: SearchSpeed,
-    ) -> Result<EngineAnalysis, String> {
+    fn analyze(&mut self, fen: &str, speed: SearchSpeed) -> Result<EngineAnalysis, String> {
         let position: Chess = Fen::from_ascii(fen.as_bytes())
             .map_err(|error| format!("Invalid position sent to Stockfish: {error}"))?
             .into_position(CastlingMode::Standard)
@@ -337,6 +363,7 @@ impl UciEngine {
             });
         }
 
+        let multipv = speed.multipv();
         self.sync_options(false, None, multipv)?;
         self.send(&format!("position fen {fen}"))?;
         self.send(&format!(
@@ -345,9 +372,7 @@ impl UciEngine {
             speed.analysis_time_ms()
         ))?;
 
-        let mut scores = [None; 2];
-        let mut fallback_scores = [None; 2];
-        let mut best = None;
+        let mut info = SearchInfo::new(multipv as usize);
         let mut bestmove_fallback = None;
         let turn = position.turn();
         self.wait_for("bestmove", |line| {
@@ -359,17 +384,9 @@ impl UciEngine {
                 bestmove_fallback = Some(uci.to_owned());
                 return;
             }
-            record_info_line(line, turn, &mut scores, &mut fallback_scores, &mut best);
+            record_info_line(line, turn, &mut info);
         })?;
-        let (cp, mate) = scores[0]
-            .or(fallback_scores[0])
-            .ok_or_else(|| "Stockfish returned no evaluation".to_owned())?;
-        Ok(EngineAnalysis {
-            cp,
-            mate,
-            best: best.or(bestmove_fallback),
-            second_cp: scores[1].or(fallback_scores[1]).map(|(cp, _)| cp),
-        })
+        info.into_analysis(bestmove_fallback)
     }
 
     fn play(&mut self, fen: &str, elo: Option<i32>, speed: SearchSpeed) -> Result<String, String> {
@@ -388,27 +405,59 @@ impl UciEngine {
     }
 }
 
-fn record_info_line(
-    line: &str,
-    turn: Color,
-    scores: &mut [Option<(i32, Option<i32>)>; 2],
-    fallback_scores: &mut [Option<(i32, Option<i32>)>; 2],
-    best: &mut Option<String>,
-) {
+struct SearchInfo {
+    scores: Vec<Option<EngineLine>>,
+    bounds: Vec<Option<EngineLine>>,
+}
+
+impl SearchInfo {
+    fn new(count: usize) -> Self {
+        Self {
+            scores: vec![None; count],
+            bounds: vec![None; count],
+        }
+    }
+
+    fn into_analysis(self, bestmove: Option<String>) -> Result<EngineAnalysis, String> {
+        let mut lines = self
+            .scores
+            .into_iter()
+            .zip(self.bounds)
+            .map(|(score, bound)| score.or(bound));
+        let first = lines
+            .next()
+            .flatten()
+            .ok_or_else(|| "Stockfish returned no evaluation".to_owned())?;
+        let best = first.pv.first().cloned().or(bestmove);
+        let second = lines.next().flatten();
+        let second_cp = second.as_ref().map(|line| line.cp);
+        let mut result = vec![first];
+        result.extend(second);
+        result.extend(lines.flatten());
+        Ok(EngineAnalysis {
+            cp: result[0].cp,
+            mate: result[0].mate,
+            best,
+            second_cp,
+            lines: result,
+        })
+    }
+}
+
+fn record_info_line(line: &str, turn: Color, info: &mut SearchInfo) {
     let words: Vec<_> = line.split_whitespace().collect();
     if words.first() != Some(&"info") {
         return;
     }
     let is_bound = words.contains(&"lowerbound") || words.contains(&"upperbound");
-    let multipv_index = words
+    let index = words
         .windows(2)
         .find(|pair| pair[0] == "multipv")
         .and_then(|pair| pair[1].parse::<usize>().ok())
         .unwrap_or(1);
-    if !(1..=2).contains(&multipv_index) {
+    if index == 0 || index > info.scores.len() {
         return;
     }
-    let index = multipv_index - 1;
     let Some(score_at) = words.iter().position(|word| *word == "score") else {
         return;
     };
@@ -424,19 +473,24 @@ fn record_info_line(
     let Some((cp, mate)) = parse_white_relative_score(score_type, raw, turn) else {
         return;
     };
-    if is_bound {
-        fallback_scores[index] = Some((cp, mate));
-        return;
-    }
-    scores[index] = Some((cp, mate));
-    if index == 0 {
-        if let Some(mv) = words
-            .iter()
-            .position(|word| *word == "pv")
-            .and_then(|pv_at| words.get(pv_at + 1))
-        {
-            *best = Some((*mv).to_owned());
+    let pv = words
+        .iter()
+        .position(|word| *word == "pv")
+        .map_or_else(Vec::new, |at| {
+            words[at + 1..].iter().map(|s| (*s).to_owned()).collect()
+        });
+    let slot = if is_bound {
+        &mut info.bounds[index - 1]
+    } else {
+        &mut info.scores[index - 1]
+    };
+    // A score-only update should not discard a previously reported variation.
+    if pv.is_empty() {
+        if slot.is_none() {
+            *slot = Some(EngineLine { cp, mate, pv });
         }
+    } else {
+        *slot = Some(EngineLine { cp, mate, pv });
     }
 }
 
@@ -512,7 +566,7 @@ fn worker(
                 if generation_id == generation.load(Ordering::Relaxed) =>
             {
                 if let Some(engine) = engine.as_mut() {
-                    match engine.analyze(&fen, 2, speed) {
+                    match engine.analyze(&fen, speed) {
                         Ok(analysis) => publish(EngineEvent::Evaluation {
                             generation: generation_id,
                             analysis,
@@ -545,7 +599,7 @@ fn worker(
                         if generation_id != generation.load(Ordering::Relaxed) {
                             break;
                         }
-                        match engine.analyze(fen, 2, speed) {
+                        match engine.analyze(fen, speed) {
                             Ok(analysis) => publish(EngineEvent::AnalysisPosition {
                                 generation: generation_id,
                                 index,
@@ -620,10 +674,15 @@ mod repro_sign {
             (SearchSpeed::Quick, 12, 80),
             (SearchSpeed::Balanced, 15, 180),
             (SearchSpeed::Deep, 18, 400),
+            (SearchSpeed::Extra, 24, 2_000),
         ] {
             assert_eq!(speed.analysis_depth(), depth);
             assert_eq!(speed.analysis_time_ms(), time_ms);
             assert_eq!(speed.move_time_ms(), time_ms);
+            assert_eq!(
+                speed.multipv(),
+                if speed == SearchSpeed::Extra { 5 } else { 2 }
+            );
         }
     }
 
@@ -664,7 +723,11 @@ mod repro_sign {
         let scores: Vec<_> = uci_scores
             .into_iter()
             .enumerate()
-            .map(|(i, raw)| parse_white_relative_score("cp", raw, game.positions[i].turn()).unwrap().0)
+            .map(|(i, raw)| {
+                parse_white_relative_score("cp", raw, game.positions[i].turn())
+                    .unwrap()
+                    .0
+            })
             .collect();
         assert_eq!(scores, vec![18, 12, 15, 10, 14, 9]);
         for (index, movement) in game.moves.iter().enumerate() {
@@ -697,45 +760,38 @@ mod repro_sign {
             "../data/benchmark/hafed7024552026_vs_Sefag129_2026.12.24.pgn"
         ))
         .unwrap();
-        let eval_data = include_str!(
-            "../data/benchmark/hafed7024552026_vs_Sefag129_2026.12.24.eval"
-        );
+        let eval_data =
+            include_str!("../data/benchmark/hafed7024552026_vs_Sefag129_2026.12.24.eval");
         // Simulate raw side-to-move Stockfish MultiPV 1/2/3 info lines through record_info_line.
         let mut parsed = Vec::new();
-        for (i, line) in eval_data.lines().filter(|l| !l.trim().is_empty()).enumerate() {
+        for (i, line) in eval_data
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .enumerate()
+        {
             let mut parts = line.split_whitespace();
             let cp: i32 = parts.next().unwrap().parse().unwrap();
             let _mate = parts.next();
             let best = parts.next().filter(|s| *s != "-");
             let second = parts.next().and_then(|s| s.parse::<i32>().ok());
-            let mut scores = [None; 2];
-            let mut fallback = [None; 2];
-            let mut best_move = None;
+            let mut info = SearchInfo::new(2);
             let turn = game.positions[i].turn();
             let pv1 = match best {
                 Some(mv) => format!("info depth 15 multipv 1 score cp {cp} pv {mv}"),
                 None => format!("info depth 15 multipv 1 score cp {cp}"),
             };
-            record_info_line(&pv1, turn, &mut scores, &mut fallback, &mut best_move);
+            record_info_line(&pv1, turn, &mut info);
             if let Some(sec) = second {
                 let pv2 = format!("info depth 15 multipv 2 score cp {sec} pv a2a3");
-                record_info_line(&pv2, turn, &mut scores, &mut fallback, &mut best_move);
+                record_info_line(&pv2, turn, &mut info);
             }
             // Extra multipv 3 line must never overwrite multipv 2.
             record_info_line(
                 "info depth 15 multipv 3 score cp -999 pv h2h3",
                 turn,
-                &mut scores,
-                &mut fallback,
-                &mut best_move,
+                &mut info,
             );
-            let (white_cp, white_mate) = scores[0].or(fallback[0]).unwrap();
-            parsed.push(EngineAnalysis {
-                cp: white_cp,
-                mate: white_mate,
-                best: best_move,
-                second_cp: scores[1].or(fallback[1]).map(|(c, _)| c),
-            });
+            parsed.push(info.into_analysis(None).unwrap());
         }
         assert_eq!(parsed.len(), game.positions.len());
 
@@ -770,17 +826,15 @@ mod repro_sign {
         assert_eq!(classes[15], CLASS_BRILLIANT, "8... Bg4 !!");
 
         // Verify Black-to-move mate inversion directly.
-        let mut s = [None; 2];
-        let mut f = [None; 2];
-        let mut b = None;
+        let mut info = SearchInfo::new(2);
         record_info_line(
             "info depth 15 multipv 1 score mate 1 pv a7a8",
             Color::Black,
-            &mut s,
-            &mut f,
-            &mut b,
+            &mut info,
         );
-        assert_eq!(s[0], Some((-(MATE_SCORE - 1), Some(-1))));
-        assert_eq!(b.as_deref(), Some("a7a8"));
+        let result = info.into_analysis(None).unwrap();
+        assert_eq!(result.cp, -(MATE_SCORE - 1));
+        assert_eq!(result.mate, Some(-1));
+        assert_eq!(result.best.as_deref(), Some("a7a8"));
     }
 }
