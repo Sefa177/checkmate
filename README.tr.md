@@ -2,28 +2,28 @@
 
 **Dil:** [🇬🇧 English](README.md) · [🇹🇷 Türkçe](README.tr.md)
 
-![Version](https://img.shields.io/badge/Checkmate-v4.10.0-2f6feb?style=for-the-badge)
+![Version](https://img.shields.io/badge/Checkmate-v4.10.1-2f6feb?style=for-the-badge)
 ![Rust](https://img.shields.io/badge/Rust-2021-dea584?style=for-the-badge&logo=rust)
 ![SIMD](https://img.shields.io/badge/NASM-AVX1%2FFMA3-6f42c1?style=for-the-badge)
 ![Platforms](https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20Android%20APK-1f883d?style=for-the-badge)
-![Tests](https://img.shields.io/badge/Tests-70%2F70%20Passing-0e8a16?style=for-the-badge)
+![Tests](https://img.shields.io/badge/Tests-71%2F71%20Passing-0e8a16?style=for-the-badge)
 ![License](https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge)
 
 Rust + egui ile geliştirilmiş yerel, çevrimdışı öncelikli bir satranç arayüzü: gömülü Stockfish 19 ile oyun ve düellolar, CAPS2 oyun incelemesi, sinirsel hamle sınıflandırıcısı, cihaz üzerinde çalışan Transformer koç ve tam PGN/FEN analizi — Linux, Windows ve Android'de.
 
 ## İndirmeler
 
-Hazır derlenmiş dosyalar [Releases](https://github.com/Sefa177/checkmate/releases) sayfasında yayımlanır (v4.10.0):
+Hazır derlenmiş dosyalar [Releases](https://github.com/Sefa177/checkmate/releases) sayfasında yayımlanır (v4.10.1):
 
 | Platform | Doğrudan indirme |
 | --- | --- |
-| Linux x86_64 | [`Checkmate-linux-x64`](https://github.com/Sefa177/checkmate/releases/download/v4.10.0/Checkmate-linux-x64) |
-| Windows x64 | [`Checkmate-windows-x64.exe`](https://github.com/Sefa177/checkmate/releases/download/v4.10.0/Checkmate-windows-x64.exe) |
-| Android arm64 | [`Checkmate-android-arm64.apk`](https://github.com/Sefa177/checkmate/releases/download/v4.10.0/Checkmate-android-arm64.apk) |
+| Linux x86_64 | [`Checkmate-linux-x64`](https://github.com/Sefa177/checkmate/releases/download/v4.10.1/Checkmate-linux-x64) |
+| Windows x64 | [`Checkmate-windows-x64.exe`](https://github.com/Sefa177/checkmate/releases/download/v4.10.1/Checkmate-windows-x64.exe) |
+| Android arm64 | [`Checkmate-android-arm64.apk`](https://github.com/Sefa177/checkmate/releases/download/v4.10.1/Checkmate-android-arm64.apk) |
 
 Stockfish 19 her sürüm derlemesine gömülü olarak gelir; arayüzden özel bir motor da seçilebilir.
 
-## v4.10.0 Öne Çıkanlar
+## v4.10.1 Öne Çıkanlar
 
 ### 1. Gömülü Stockfish 19 ve CAPS2 Analizi
 

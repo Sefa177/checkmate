@@ -525,19 +525,22 @@ pub fn best_grab(position: &Chess) -> i32 {
         .unwrap_or(0)
 }
 
-/// `position` with the other side to move: what the opponent could already grab before our move.
-pub fn standing_grab(position: &Chess) -> i32 {
+fn flip_turn(position: &Chess) -> Option<Chess> {
     let fen = Fen::from_position(position.clone(), EnPassantMode::Legal).to_string();
     let mut parts: Vec<&str> = fen.split(' ').collect();
     if parts.len() < 4 {
-        return 0;
+        return None;
     }
     parts[1] = if parts[1] == "w" { "b" } else { "w" };
     parts[3] = "-";
     Fen::from_ascii(parts.join(" ").as_bytes())
         .ok()
         .and_then(|fen| fen.into_position::<Chess>(CastlingMode::Standard).ok())
-        .map_or(0, |flipped| best_grab(&flipped))
+}
+
+/// `position` with the other side to move: what the opponent could already grab before our move.
+pub fn standing_grab(position: &Chess) -> i32 {
+    flip_turn(position).map_or(0, |flipped| best_grab(&flipped))
 }
 
 /// Net piece material the opponent gains because of `movement`, in centipawns: what they can
@@ -582,16 +585,19 @@ pub fn material_sacrifice_cp(position: &Chess, movement: &Move, previous_move: O
         return 0;
     };
     let offered = best_grab(&next);
-    // A check forces the reply, and moving an attacked piece while leaving another piece hanging
-    // (counter-sacrifice / ignoring a threat) shouldn't be cancelled out by `standing_grab`.
+    let standing_before = standing_grab(position);
+    // A check forces the reply, and moving an attacked piece while leaving at least as much
+    // material hanging (counter-sacrifice / ignoring a threat, e.g. Traxler 8... Nf6) shouldn't
+    // be cancelled out by `standing_grab`. Simple retreats out of a fork that reduce the
+    // opponent's capture gain (e.g. 6. Bd3 allowing 6... dxe4 7. Bxe4) are not sacrifices.
     let moved_piece_attacked = !position
         .board()
         .attacks_to(from, !position.turn(), position.board().occupied())
         .is_empty();
-    let standing = if next.is_check() || moved_piece_attacked {
+    let standing = if next.is_check() || (moved_piece_attacked && offered >= standing_before) {
         0
     } else {
-        standing_grab(position)
+        standing_before
     };
     let already = standing.max(movement.capture().map_or(0, material_value));
     (offered - already).max(0) * 100
@@ -608,15 +614,35 @@ pub fn poisoned_piece_sacrifice_cp(position: &Chess, movement: &Move, next: &Che
     }
     let captured_value = movement.capture().map_or(0, material_value);
     let opponent = !position.turn();
+    let moved_piece_attacked = movement.from().is_some_and(|from| {
+        !position
+            .board()
+            .attacks_to(from, opponent, position.board().occupied())
+            .is_empty()
+    });
+    let flipped_before = moved_piece_attacked.then(|| flip_turn(position)).flatten();
     let board = next.board();
     (board.by_color(position.turn()) & !board.pawns() & !board.kings())
         .into_iter()
         .filter_map(|square| {
             let victim = material_value(board.role_at(square)?);
             let attacker = cheapest_capture_role(next, square)?;
-            (is_square_attacked(next, square, opponent)
-                && victim - material_value(attacker) >= REVIEW_CONFIG.brilliant_material_loss)
-                .then_some((victim - captured_value).max(0) * 100)
+            if !is_square_attacked(next, square, opponent)
+                || victim - material_value(attacker) < REVIEW_CONFIG.brilliant_material_loss
+            {
+                return None;
+            }
+            // Retreating an attacked piece while reducing the opponent's static exchange gain on
+            // an already-attacked piece (e.g. 6. Bd3 defending e4 against 6... dxe4 7. Bxe4) is a
+            // fork escape / trade, not a poisoned-piece sacrifice.
+            if let Some(before) = flipped_before.as_ref() {
+                if is_square_attacked(before, square, opponent)
+                    && static_exchange(next, square) < static_exchange(before, square)
+                {
+                    return None;
+                }
+            }
+            Some((victim - captured_value).max(0) * 100)
         })
         .max()
         .unwrap_or(0)
@@ -2306,5 +2332,38 @@ mod tests {
         assert_eq!(classes[16], CLASS_BRILLIANT);
         assert_eq!(game.sans[18], "Nd6+");
         assert_eq!(classes[18], CLASS_BRILLIANT);
+    }
+
+    #[test]
+    fn center_fork_retreat_bd3_is_not_brilliant() {
+        let before_d5 = position(&["e4", "e5", "Bc4", "Nf6", "Nc3", "Nc6", "Nf3", "Nxe4", "Nxe4"]);
+        let d5 = San::from_ascii(b"d5").unwrap().to_move(&before_d5).unwrap();
+        let before_bd3 = before_d5.clone().play(&d5).unwrap();
+        let bd3 = San::from_ascii(b"Bd3").unwrap().to_move(&before_bd3).unwrap();
+        let after_bd3 = before_bd3.clone().play(&bd3).unwrap();
+
+        assert_eq!(material_sacrifice_cp(&before_bd3, &bd3, Some(&d5)), 0);
+        assert_eq!(poisoned_piece_sacrifice_cp(&before_bd3, &bd3, &after_bd3), 0);
+
+        let result = classify_move(
+            &before_bd3,
+            &bd3,
+            &after_bd3,
+            Some(&d5),
+            MoveScore {
+                before_cp: -10,
+                after_cp: -10,
+                second_best_cp: Some(-100),
+                opponent_second_best_cp: None,
+                best_uci: Some("c4d3"),
+                previous_class: Some(CLASS_BOOK),
+            },
+        );
+        assert_ne!(result.class, CLASS_BRILLIANT, "6. Bd3 must not be Brilliant");
+        assert!(
+            result.class == CLASS_BEST || result.class == CLASS_BOOK,
+            "expected Best or Book for 6. Bd3, got class {}",
+            result.class
+        );
     }
 }
