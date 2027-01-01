@@ -77,7 +77,7 @@ pub const REVIEW_CONFIG: ReviewConfig = ReviewConfig {
     brilliant_before_max: 97.6,
     brilliant_after_min: 45.0,
     brilliant_max_ep_loss: 0.03,
-    great_second_best_gap: 12.0,
+    great_second_best_gap: 13.5,
     great_rescue_before_max: 45.0,
     great_rescue_after_min: 50.0,
     tricky_reply_gap: 10.0,
@@ -365,8 +365,12 @@ fn downgrade_crushing_best(
     if !wasted_mate_tempo && cp_loss < 15 {
         return class;
     }
-    let large_deviation = cp_loss >= 110
-        || matches!((mate_before, mate_after), (Some(before), Some(after)) if after > before + 2);
+    let large_deviation = cp_loss >= 180
+        || matches!(
+            (mate_before, mate_after),
+            (Some(before), Some(after))
+                if after > before + 4 || (before <= 6 && after > before + 2)
+        );
     if large_deviation {
         CLASS_GOOD
     } else {
@@ -443,7 +447,12 @@ pub fn classify_move_legacy(
     } else if best {
         CLASS_BEST
     } else {
-        let material_blunder = loss.win_loss >= 20.0
+        let after_cp_for_mover =
+            i64::from(score.after_cp) * if side == Color::White { 1 } else { -1 };
+        let still_crushing = loss.after >= 82.0
+            || (mate_distance(score.before_cp, side).is_some() && after_cp_for_mover >= 450);
+        let material_blunder = !still_crushing
+            && loss.win_loss >= 20.0
             && material_drop(position, played, &next) >= REVIEW_CONFIG.blunder_material_drop_cp;
         if loss.win_loss <= REVIEW_CONFIG.excellent_loss {
             CLASS_EXCELLENT
@@ -451,7 +460,9 @@ pub fn classify_move_legacy(
             CLASS_GOOD
         } else if loss.win_loss <= REVIEW_CONFIG.inaccuracy_loss {
             CLASS_INACCURACY
-        } else if loss.win_loss >= REVIEW_CONFIG.mistake_loss || material_blunder {
+        } else if !still_crushing
+            && (loss.win_loss >= REVIEW_CONFIG.mistake_loss || material_blunder)
+        {
             CLASS_BLUNDER
         } else {
             CLASS_MISTAKE
@@ -2365,5 +2376,56 @@ mod tests {
             "expected Best or Book for 6. Bd3, got class {}",
             result.class
         );
+    }
+
+    #[test]
+    fn crushing_endgame_prevents_blunder_and_tightens_good_demotion() {
+        let position: Chess = Fen::from_ascii(b"4k3/8/8/8/8/8/3Q4/4K3 w - - 0 1")
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let queen_move = San::from_ascii(b"Qd6")
+            .unwrap()
+            .to_move(&position)
+            .unwrap();
+        let after_queen = position.clone().play(&queen_move).unwrap();
+        let classify = |before_cp, after_cp, second_best_cp, best_uci| {
+            classify_move(
+                &position,
+                &queen_move,
+                &after_queen,
+                None,
+                MoveScore {
+                    before_cp,
+                    after_cp,
+                    second_best_cp,
+                    opponent_second_best_cp: None,
+                    best_uci,
+                    previous_class: Some(CLASS_BEST),
+                },
+            )
+            .class
+        };
+
+        // Distant forced mate dropping to +450 cp (still winning) must never be a Blunder.
+        let mate_to_winning = classify(9980, 450, Some(9980), Some("d2d3"));
+        assert_ne!(mate_to_winning, CLASS_BLUNDER);
+        assert!(matches!(mate_to_winning, CLASS_INACCURACY | CLASS_MISTAKE));
+
+        // Staying clearly winning (after >= 82.0 win%, ~+420 cp) caps errors below Blunder.
+        let still_winning = classify(9990, 420, Some(9990), Some("d2d3"));
+        assert_ne!(still_winning, CLASS_BLUNDER);
+        assert_eq!(still_winning, CLASS_MISTAKE);
+
+        // Crushing endgame non-best deviations: 150 cp stays Excellent; 200 cp becomes Good.
+        assert_eq!(classify(1500, 1350, Some(1500), Some("d2d3")), CLASS_EXCELLENT);
+        assert_eq!(classify(1500, 1300, Some(1500), Some("d2d3")), CLASS_GOOD);
+
+        // Distant mate worsening by 3 plies stays Excellent; 5 plies becomes Good.
+        assert_eq!(classify(9980, 9977, Some(9980), Some("d2d3")), CLASS_EXCELLENT);
+        assert_eq!(classify(9980, 9975, Some(9980), Some("d2d3")), CLASS_GOOD);
+
+        // Unique best move in a crushing position retains Great when gap >= threshold.
+        assert_eq!(classify(800, 800, Some(300), Some("d2d6")), CLASS_GREAT);
     }
 }
