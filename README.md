@@ -2,7 +2,7 @@
 
 **Language:** [🇬🇧 English](README.md) · [🇹🇷 Türkçe](README.tr.md)
 
-![Version](https://img.shields.io/badge/Checkmate-v4.10.2-2f6feb?style=for-the-badge)
+![Version](https://img.shields.io/badge/Checkmate-v4.11.0-2f6feb?style=for-the-badge)
 ![Rust](https://img.shields.io/badge/Rust-2021-dea584?style=for-the-badge&logo=rust)
 ![SIMD](https://img.shields.io/badge/NASM-AVX1%2FFMA3-6f42c1?style=for-the-badge)
 ![Platforms](https://img.shields.io/badge/Linux%20%7C%20Windows%20%7C%20Android%20APK-1f883d?style=for-the-badge)
@@ -13,17 +13,17 @@ A native, offline-first chess GUI built in Rust + egui: embedded Stockfish 19 pl
 
 ## Downloads
 
-Prebuilt binaries are published on the [Releases](https://github.com/Sefa177/checkmate/releases) page (v4.10.2):
+Prebuilt binaries are published on the [Releases](https://github.com/Sefa177/checkmate/releases) page (v4.11.0):
 
 | Platform | Direct download |
 | --- | --- |
-| Linux x86_64 | [`Checkmate-linux-x64`](https://github.com/Sefa177/checkmate/releases/download/v4.10.2/Checkmate-linux-x64) |
-| Windows x64 | [`Checkmate-windows-x64.exe`](https://github.com/Sefa177/checkmate/releases/download/v4.10.2/Checkmate-windows-x64.exe) |
-| Android arm64 | [`Checkmate-android-arm64.apk`](https://github.com/Sefa177/checkmate/releases/download/v4.10.2/Checkmate-android-arm64.apk) |
+| Linux x86_64 | [`Checkmate-linux-x64`](https://github.com/Sefa177/checkmate/releases/download/v4.11.0/Checkmate-linux-x64) |
+| Windows x64 | [`Checkmate-windows-x64.exe`](https://github.com/Sefa177/checkmate/releases/download/v4.11.0/Checkmate-windows-x64.exe) |
+| Android arm64 | [`Checkmate-android-arm64.apk`](https://github.com/Sefa177/checkmate/releases/download/v4.11.0/Checkmate-android-arm64.apk) |
 
 Stockfish 19 is bundled in every release build; custom engines can also be selected in the GUI.
 
-## Highlights of v4.10.2
+## Highlights of v4.11.0
 
 ### 1. Embedded Stockfish 19 & CAPS2 Analysis
 

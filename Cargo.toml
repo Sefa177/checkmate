@@ -1,6 +1,6 @@
 [package]
 name = "checkmate"
-version = "4.10.2"
+version = "4.11.0"
 edition = "2021"
 build = "build.rs"
 
